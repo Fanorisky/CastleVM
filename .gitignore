@@ -1,0 +1,9 @@
+/build*/
+/out/
+/dist/
+*.rbc
+*.o
+*.a
+.cache/
+compile_commands.json
+__pycache__/

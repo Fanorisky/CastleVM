@@ -1,0 +1,62 @@
+#pragma once
+#include "rook/castle.h"
+#include "rook/program.hpp"
+#include <chrono>
+#include <map>
+#include <memory>
+#include <unordered_map>
+
+namespace rook {
+struct Options {
+    bool headless = false, profile = false, debug = false;
+    uint64_t limit = 0, frames = 0;
+    fs::path screenshot, input, assets;
+};
+fs::path defaultAssets(const fs::path& binary);
+void parseOptions(Options&, const std::vector<std::string>& args);
+struct HeapObject {
+    bool marked = false;
+    int cls = -1;
+    std::string text;
+    std::vector<CvValue> values;
+};
+struct Frame {
+    int fn;
+    Loc loc;
+    std::unique_ptr<CvValue[]> regs;
+    std::chrono::steady_clock::time_point entered;
+};
+struct Stats {
+    uint64_t calls = 0, instructions = 0;
+    double seconds = 0;
+};
+struct Binding {
+    CvNative callback;
+    void* data;
+};
+struct Platform {
+    virtual ~Platform() = default;
+    virtual CvValue call(CvBuiltin op, const CvValue* args) = 0;
+    virtual void finish() = 0;
+};
+std::unique_ptr<Platform> makePlatform(const Options& opts);
+std::string display(const CvContext&, CvValue);
+CvTag tagFor(const std::string& type);
+} // namespace rook
+struct CvContext {
+    CvModule module{};
+    rook::Options options;
+    std::vector<rook::Frame> stack;
+    std::vector<CvValue> scratch;
+    std::vector<std::unique_ptr<rook::HeapObject>> heap;
+    std::map<int, rook::Stats> stats;
+    std::unordered_map<std::string, rook::Binding> bindings;
+    std::unique_ptr<rook::Platform> platform;
+    uint64_t ticks = 0, rng = 1;
+    size_t threshold = 256, slots = 0;
+    bool inNative = false;
+    CvValue allocate(CvTag);
+    void collect();
+    std::string trace() const;
+    void finish();
+};

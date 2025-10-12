@@ -1,0 +1,106 @@
+#ifndef ROOK_CASTLE_H
+#define ROOK_CASTLE_H
+#include <stddef.h>
+#include <stdint.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef struct CvContext CvContext;
+typedef enum { CV_VOID, CV_INT, CV_FLOAT, CV_BOOL, CV_STRING, CV_ARRAY, CV_OBJECT } CvTag;
+typedef struct CvValue {
+    union {
+        int64_t i;
+        double f;
+        void* obj;
+    };
+    CvTag tag;
+} CvValue;
+static inline CvValue cv_void(void) {
+    CvValue v;
+    v.tag = CV_VOID;
+    v.i = 0;
+    return v;
+}
+static inline CvValue cv_int(int64_t i) {
+    CvValue v;
+    v.tag = CV_INT;
+    v.i = i;
+    return v;
+}
+static inline CvValue cv_float(double f) {
+    CvValue v;
+    v.tag = CV_FLOAT;
+    v.f = f;
+    return v;
+}
+static inline CvValue cv_bool(int b) {
+    CvValue v;
+    v.tag = CV_BOOL;
+    v.i = b != 0;
+    return v;
+}
+static inline CvValue cv_add(CvValue a, CvValue b) {
+    return cv_int((int64_t)((uint64_t)a.i + (uint64_t)b.i));
+}
+static inline CvValue cv_sub(CvValue a, CvValue b) {
+    return cv_int((int64_t)((uint64_t)a.i - (uint64_t)b.i));
+}
+static inline CvValue cv_mul(CvValue a, CvValue b) {
+    return cv_int((int64_t)((uint64_t)a.i * (uint64_t)b.i));
+}
+
+typedef CvValue (*CvNative)(CvContext*, const CvValue*, int, void*);
+typedef enum {
+#define ROOK_BUILTIN(id, ...) CV_##id,
+#include "builtins.inc"
+#undef ROOK_BUILTIN
+    CV_BUILTIN_COUNT
+} CvBuiltin;
+
+typedef struct {
+    const char* name;
+    int registers, params;
+} CvFunction;
+typedef struct {
+    const char* name;
+    const int* methods;
+} CvClass;
+typedef struct {
+    const char* const* files;
+    const CvFunction* functions;
+    const CvClass* classes;
+} CvModule;
+typedef void (*CvSetup)(CvContext*);
+typedef CvValue (*CvCode)(CvContext*, const CvValue*);
+
+CvValue cv_string(CvContext*, const char*);
+const char* cv_chars(CvValue);
+CvValue cv_array(CvContext*, int, const CvValue*);
+CvValue cv_new(CvContext*, int, int, const CvValue*);
+CvValue cv_get(CvValue, int64_t);
+void cv_set(CvValue, int64_t, CvValue);
+int cv_method(CvContext*, CvValue, int);
+CvValue cv_length(CvValue);
+void cv_push(CvValue, CvValue);
+CvValue cv_pop(CvValue);
+void cv_remove(CvValue, int64_t);
+void cv_clear(CvValue);
+CvValue cv_concat(CvContext*, CvValue, CvValue);
+CvValue cv_equal(CvValue, CvValue);
+CvValue cv_div(CvValue, CvValue);
+CvValue cv_mod(CvValue, CvValue);
+CvValue cv_fdiv(CvValue, CvValue);
+CvValue cv_builtin(CvContext*, int, const CvValue*);
+CvValue cv_external(CvContext*, const char*, CvTag, const CvValue*, int);
+CvValue* cv_enter(CvContext*, int, const CvValue*);
+void cv_tick(CvContext*, int, int, int);
+CvValue cv_leave(CvContext*, CvValue);
+int cv_start(int, char**, const CvModule*, CvCode, CvSetup);
+void cv_bind(CvContext*, const char*, CvNative, void*);
+CvValue* cv_args(CvContext*, int);
+
+#ifdef __cplusplus
+}
+#endif
+#endif
