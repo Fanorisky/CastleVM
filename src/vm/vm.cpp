@@ -88,8 +88,11 @@ void VM::refreshMetadata() {
         files.push_back(s.c_str());
     for (auto& f : p.functions)
         functions.push_back({f.name.c_str(), int(f.regs.size()), f.params});
-    for (auto& c : p.classes)
-        classes.push_back({c.name.c_str(), c.methods.data()});
+    dispatch.clear();
+    for (auto& c : p.classes) {
+        dispatch.push_back(p.dispatchTable(c));
+        classes.push_back({c.name.c_str(), c.methods.data(), dispatch.back().data()});
+    }
     ctx.module = {files.data(), functions.data(), classes.data()};
 }
 VM::~VM() = default;
@@ -110,7 +113,8 @@ bool compatible(const Program& a, const Program& b, const std::vector<Frame>& st
     for (size_t i = 0; i < a.classes.size(); ++i) {
         auto& x = a.classes[i];
         auto& y = b.classes[i];
-        if (x.name != y.name || x.base != y.base || x.methods != y.methods ||
+        if (x.name != y.name || x.base != y.base || x.abstract != y.abstract ||
+            x.contracts != y.contracts || x.methods != y.methods ||
             !std::equal(x.fields.begin(), x.fields.end(), y.fields.begin(), y.fields.end(),
                         sameSlot))
             return false;
@@ -289,6 +293,7 @@ CvValue VM::call(int id, const CvValue* args) {
             cv_clear(r[a]);
             break;
         case Op::Call:
+        case Op::Dispatch:
         case Op::Virtual:
         case Op::Builtin:
         case Op::External:
@@ -302,6 +307,8 @@ CvValue VM::call(int id, const CvValue* args) {
             CvValue result;
             if (op == Op::Call)
                 result = call(int(k), data);
+            else if (op == Op::Dispatch)
+                result = call(cv_dispatch(&ctx, data[0], int(k)), data);
             else if (op == Op::Virtual)
                 result = call(cv_method(&ctx, data[0], int(k)), data);
             else if (op == Op::Builtin)

@@ -10,6 +10,7 @@ class VM {
     std::vector<const char*> files;
     std::vector<CvFunction> functions;
     std::vector<CvClass> classes;
+    std::vector<std::vector<int>> dispatch;
     CvContext ctx;
     struct Debugger;
     std::unique_ptr<Debugger> debugger;

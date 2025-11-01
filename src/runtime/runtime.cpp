@@ -208,6 +208,12 @@ void cv_set(CvValue obj, int64_t i, CvValue v) {
     bounds(o, i);
     o.values[i] = v;
 }
+int cv_dispatch(CvContext* c, CvValue v, int signature) {
+    const auto* table = c->module.classes[object(v).cls].dispatch;
+    for (; *table >= 0; table += 2)
+        if (*table == signature) return table[1];
+    throw std::runtime_error("missing interface implementation");
+}
 int cv_method(CvContext* c, CvValue v, int slot) {
     return c->module.classes[object(v).cls].methods[slot];
 }

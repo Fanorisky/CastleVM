@@ -27,12 +27,27 @@ int Program::classId(const std::string& name) const {
         if (classes[i].name == name) return int(i);
     return -1;
 }
+std::vector<int> Program::dispatchTable(const Class& cls) const {
+    // Map interface method IDs to concrete functions, including overrides.
+    std::vector<int> table;
+    for (auto& contract : cls.contracts) {
+        const auto& abstract = classes[contract.id];
+        for (size_t j = 0; j < contract.slots.size(); ++j) {
+            table.push_back(abstract.methods[j]);
+            table.push_back(cls.methods[contract.slots[j]]);
+        }
+    }
+    table.push_back(-1);
+    return table;
+}
 bool Program::assignable(const std::string& from, const std::string& to) const {
     if (from == to) return true;
     int i = classId(from);
     for (size_t depth = 0; i >= 0 && depth < classes.size(); ++depth) {
         const auto& c = classes.at(i);
         if (c.name == to) return true;
+        for (auto& contract : c.contracts)
+            if (classes.at(contract.id).name == to) return true;
         i = c.base;
     }
     return false;

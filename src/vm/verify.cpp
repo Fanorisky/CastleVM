@@ -41,6 +41,12 @@ struct Verifier {
             type(slot.type);
         if (external) check(size_t(f.params) == f.regs.size(), "bad external");
     }
+    static bool sameSignature(const Function& a, const Function& b) {
+        if (a.result != b.result || a.params != b.params) return false;
+        for (int j = 1; j < a.params; ++j)
+            if (a.regs[j].type != b.regs[j].type) return false;
+        return true;
+    }
     void classes() const {
         std::set<std::string> seen;
         for (auto& cls : p.classes) {
@@ -49,9 +55,13 @@ struct Verifier {
                       name != "String" && name != "Bool" && name != "*" && !arrayType(name) &&
                       seen.insert(name).second,
                   "invalid class name");
+            if (cls.abstract)
+                check(cls.fields.empty() && cls.base == -1 && cls.contracts.empty(),
+                      "invalid interface layout");
             int base = cls.base;
             for (size_t depth = 0; base != -1; ++depth) {
                 index(base, p.classes);
+                check(!p.classes[base].abstract, "cannot inherit interface layout");
                 check(depth < p.classes.size(), "inheritance cycle");
                 base = p.classes[base].base;
             }
@@ -60,8 +70,31 @@ struct Verifier {
             for (int m : cls.methods) {
                 index(m, p.functions);
                 auto& fn = p.functions[m];
+                check(fn.code.empty() == cls.abstract, "invalid abstract method");
                 check(fn.params > 0 && p.assignable(name, fn.regs[0].type),
                       "invalid method receiver");
+            }
+        }
+        for (auto& cls : p.classes) {
+            std::set<int> contracts;
+            for (auto& impl : cls.contracts) {
+                index(impl.id, p.classes);
+                const auto& contract = p.classes[impl.id];
+                check(contract.abstract && contracts.insert(impl.id).second &&
+                          impl.slots.size() == contract.methods.size(),
+                      "invalid interface table");
+                for (size_t j = 0; j < impl.slots.size(); ++j) {
+                    index(impl.slots[j], cls.methods);
+                    auto& signature = p.functions[contract.methods[j]];
+                    auto& target = p.functions[cls.methods[impl.slots[j]]];
+                    check(sameSignature(signature, target), "incompatible interface method");
+                }
+            }
+            if (cls.base >= 0) {
+                const auto& inherited = p.classes[cls.base].contracts;
+                check(cls.contracts.size() >= inherited.size() &&
+                          std::equal(inherited.begin(), inherited.end(), cls.contracts.begin()),
+                      "incompatible inherited contracts");
             }
         }
         for (auto& cls : p.classes)
@@ -131,7 +164,7 @@ struct Verifier {
         check(i.args.size() <= 65536, "too many arguments");
         if (!i.args.empty()) {
             check(i.op == Op::New || i.op == Op::Array || i.op == Op::Call || i.op == Op::Virtual ||
-                      i.op == Op::Builtin || i.op == Op::External,
+                      i.op == Op::Dispatch || i.op == Op::Builtin || i.op == Op::External,
                   "unexpected argument list");
         }
         switch (i.op) {
@@ -205,8 +238,14 @@ struct Verifier {
         case Op::Jump:
             index(i.imm, f.code);
             break;
+        case Op::Dispatch:
+            index(i.imm, p.functions);
+            check(p.functions[i.imm].code.empty(), "expected interface signature");
+            call(p.functions[i.imm]);
+            break;
         case Op::Call:
             index(i.imm, p.functions);
+            check(!p.functions[i.imm].code.empty(), "direct call of abstract method");
             call(p.functions[i.imm]);
             break;
         case Op::External:
@@ -217,6 +256,7 @@ struct Verifier {
             check(!i.args.empty(), "missing receiver");
             int id = p.classId(read(i.args[0]));
             index(id, p.classes);
+            check(!p.classes[id].abstract, "virtual call requires concrete receiver");
             auto& methods = p.classes[id].methods;
             index(i.imm, methods);
             call(p.functions[methods[i.imm]]);
@@ -240,6 +280,7 @@ struct Verifier {
         case Op::New: {
             index(i.imm, p.classes);
             auto& cls = p.classes[i.imm];
+            check(!cls.abstract, "cannot instantiate interface");
             check(i.args.size() == cls.fields.size(), "missing field");
             for (size_t j = 0; j < i.args.size(); ++j)
                 read(i.args[j], cls.fields[j].type);
@@ -355,14 +396,17 @@ struct Verifier {
         auto& main = p.functions[p.entry];
         check(main.params == 0 && (main.result == "Void" || main.result == "Int"),
               "invalid entry point");
-        for (auto& f : p.functions)
-            header(f, false);
+        std::set<int> abstract;
+        for (auto& cls : p.classes)
+            if (cls.abstract) abstract.insert(cls.methods.begin(), cls.methods.end());
+        for (size_t j = 0; j < p.functions.size(); ++j)
+            header(p.functions[j], abstract.contains(int(j)));
         for (auto& f : p.externals)
             header(f, true);
         classes();
         for (auto& f : p.functions) {
             context = " in " + f.name;
-            body(f);
+            if (!f.code.empty()) body(f);
         }
     }
 };
