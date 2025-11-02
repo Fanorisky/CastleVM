@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <deque>
 #include <filesystem>
 #include <functional>
 #include <iosfwd>
@@ -74,8 +75,10 @@ struct Function {
 struct Program {
     int entry = -1;
     std::vector<std::string> files, strings;
-    std::vector<Class> classes;
-    std::vector<Function> functions, externals;
+    // Lowering can discover new specializations while a function is being emitted.
+    // The index tables must preserve references across append operations.
+    std::deque<Class> classes;
+    std::deque<Function> functions, externals;
     std::vector<int> dispatchTable(const Class&) const;
     int classId(const std::string& name) const;
     bool assignable(const std::string& from, const std::string& to) const;

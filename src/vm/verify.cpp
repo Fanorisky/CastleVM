@@ -14,7 +14,7 @@ struct Verifier {
     void check(bool ok, const char* s) const {
         if (!ok) fail(s);
     }
-    template <class T> void index(int64_t i, const std::vector<T>& table) const {
+    template <class T> void index(int64_t i, const T& table) const {
         check(i >= 0 && uint64_t(i) < table.size(), "index out of range");
     }
     void loc(Loc l) const {

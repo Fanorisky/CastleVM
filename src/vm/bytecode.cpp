@@ -41,7 +41,7 @@ struct Writer {
         for (int i : v)
             number(int32_t(i));
     }
-    void functions(const std::vector<Function>& fs) {
+    void functions(const std::deque<Function>& fs) {
         count(fs.size());
         for (auto& f : fs) {
             string(f.name);
@@ -100,7 +100,7 @@ struct Reader {
         for (auto& i : v)
             i = number();
     }
-    void functions(std::vector<Function>& fs) {
+    void functions(std::deque<Function>& fs) {
         fs.resize(count(sizeof(Function), 65536));
         for (auto& f : fs) {
             f.name = string();
