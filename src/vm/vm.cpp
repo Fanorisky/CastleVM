@@ -106,7 +106,7 @@ namespace {
 bool sameSlot(const Slot& a, const Slot& b) {
     return a.name == b.name && a.type == b.type;
 }
-bool compatible(const Program& a, const Program& b, const std::vector<Frame>& stack) {
+bool compatible(const Program& a, const Program& b, const CvContext& ctx) {
     if (a.classes.size() != b.classes.size() || a.functions.size() != b.functions.size() ||
         a.externals.size() != b.externals.size() || a.files != b.files || a.entry != b.entry)
         return false;
@@ -126,9 +126,21 @@ bool compatible(const Program& a, const Program& b, const std::vector<Frame>& st
     if (!std::equal(a.functions.begin(), a.functions.end(), b.functions.begin(), signature) ||
         !std::equal(a.externals.begin(), a.externals.end(), b.externals.begin(), signature))
         return false;
-    for (auto& frame : stack) {
-        auto& x = a.functions[frame.fn];
-        auto& y = b.functions[frame.fn];
+    std::set<int> live;
+    for (auto& frame : ctx.stack)
+        live.insert(frame.fn);
+    // A suspended coroutine has left the stack, but still owns a continuation
+    // in its resume method. The first field is the compiler-generated state.
+    for (auto& obj : ctx.heap) {
+        if (obj->cls < 0 || obj->values.empty()) continue;
+        auto& cls = a.classes[obj->cls];
+        if (cls.name.starts_with("$frame") && !cls.methods.empty() &&
+            obj->values[0].tag == CV_INT && obj->values[0].i > 0)
+            live.insert(cls.methods.front());
+    }
+    for (int index : live) {
+        auto& x = a.functions[index];
+        auto& y = b.functions[index];
         if (x.code.size() != y.code.size() ||
             !std::equal(x.regs.begin(), x.regs.end(), y.regs.begin(), y.regs.end(), sameSlot))
             return false;
@@ -152,7 +164,7 @@ void VM::reloadAtFrame() {
         auto candidate = reload();
         if (!candidate) return;
         verify(*candidate);
-        if (!compatible(p, *candidate, ctx.stack))
+        if (!compatible(p, *candidate, ctx))
             throw std::runtime_error(
                 "active frame or declaration layout changed, restart required");
         p = std::move(*candidate);
