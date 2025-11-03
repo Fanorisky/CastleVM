@@ -10,6 +10,7 @@ namespace rook {
 struct Options {
     bool headless = false, profile = false, debug = false;
     uint64_t limit = 0, frames = 0;
+    size_t stringBudget = 0; // Total allocated string bytes, zero disables the limit.
     fs::path screenshot, input, assets;
 };
 fs::path defaultAssets(const fs::path& binary);
@@ -54,6 +55,7 @@ struct CvContext {
     std::unique_ptr<rook::Platform> platform;
     uint64_t ticks = 0, rng = 1;
     size_t threshold = 256, slots = 0;
+    size_t stringBytes = 0;
     bool inNative = false;
     CvValue allocate(CvTag);
     void collect();
