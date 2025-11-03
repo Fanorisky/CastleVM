@@ -101,11 +101,19 @@ Program load(std::istream& in);
 void disassemble(const Program& p, std::ostream& out);
 void emitC(const Program& p, std::ostream& out);
 
+struct SourceSymbol {
+    enum class Kind { Class, Struct, Interface, Enum, Variant, Field, Constant, Function, Method };
+    Kind kind;
+    std::string name, prefix, signature;
+    Loc loc;
+};
 struct CompileOptions {
     std::vector<fs::path> roots;
     std::map<std::string, fs::path> packages;
     std::function<std::optional<std::string>(const fs::path&)> overlay;
     bool requireMain = true;
+    // Optional declaration index in source spelling, before specialization.
+    std::function<void(const SourceSymbol&)> symbol;
 };
 Program compile(const fs::path& input, const CompileOptions& opts = {});
 } // namespace rook
