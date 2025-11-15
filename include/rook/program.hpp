@@ -107,6 +107,11 @@ struct SourceSymbol {
     std::string name, prefix, signature;
     Loc loc;
 };
+struct TestCase {
+    std::string name;
+    Loc loc;
+    int function;
+};
 struct CompileOptions {
     std::vector<fs::path> roots;
     std::map<std::string, fs::path> packages;
@@ -114,6 +119,7 @@ struct CompileOptions {
     bool requireMain = true;
     // Optional declaration index in source spelling, before specialization.
     std::function<void(const SourceSymbol&)> symbol;
+    std::function<void(const TestCase&)> test;
 };
 Program compile(const fs::path& input, const CompileOptions& opts = {});
 } // namespace rook
