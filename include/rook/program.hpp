@@ -39,7 +39,8 @@ struct Class {
     std::vector<Contract> contracts{};
 };
 
-// Opcode order is part of the RBC v1 wire format.
+inline constexpr int bytecodeVersion = 3;
+// Opcodes are append-only. Their order is part of the RBC wire format.
 // clang-format off
 #define ROOK_OPS(X) \
     X(Int) X(Float) X(Bool) X(String) X(Move) X(Widen) \
@@ -47,7 +48,7 @@ struct Class {
     X(AddF) X(SubF) X(MulF) X(DivF) X(NegF) X(Concat) \
     X(Equal) X(LessI) X(LeI) X(LessF) X(LeF) X(Not) \
     X(Jump) X(Unless) X(Call) X(Virtual) X(Builtin) X(External) X(Return) \
-    X(New) X(Get) X(Set) X(Array) X(Load) X(Store) X(Length) X(Push) X(Pop) X(Remove) X(Clear) X(Dispatch)
+    X(New) X(Get) X(Set) X(Array) X(Load) X(Store) X(Length) X(Push) X(Pop) X(Remove) X(Clear) X(Dispatch) X(Extend)
 enum class Op {
 #define ROOK_ENUM(op) op,
     ROOK_OPS(ROOK_ENUM)

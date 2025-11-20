@@ -310,6 +310,7 @@ CvValue VM::call(int id, const CvValue* args) {
         case Op::Builtin:
         case Op::External:
         case Op::New:
+        case Op::Extend:
         case Op::Array: {
             scratch.clear();
             for (int arg : ins.args)
@@ -330,6 +331,8 @@ CvValue VM::call(int id, const CvValue* args) {
                 result = cv_external(&ctx, fn.name.c_str(), tagFor(fn.result), data, n);
             } else if (op == Op::New)
                 result = cv_new(&ctx, int(k), n, data);
+            else if (op == Op::Extend)
+                result = cv_extend(r[b], p.classes[k].base, int(k), n, data);
             else
                 result = cv_array(&ctx, n, data);
             if (a >= 0) r[a] = result;

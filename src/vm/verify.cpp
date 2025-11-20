@@ -163,8 +163,9 @@ struct Verifier {
         };
         check(i.args.size() <= 65536, "too many arguments");
         if (!i.args.empty()) {
-            check(i.op == Op::New || i.op == Op::Array || i.op == Op::Call || i.op == Op::Virtual ||
-                      i.op == Op::Dispatch || i.op == Op::Builtin || i.op == Op::External,
+            check(i.op == Op::New || i.op == Op::Extend || i.op == Op::Array || i.op == Op::Call ||
+                      i.op == Op::Virtual || i.op == Op::Dispatch || i.op == Op::Builtin ||
+                      i.op == Op::External,
                   "unexpected argument list");
         }
         switch (i.op) {
@@ -277,13 +278,21 @@ struct Verifier {
             else
                 read(i.a, f.result);
             break;
-        case Op::New: {
+        case Op::New:
+        case Op::Extend: {
             index(i.imm, p.classes);
             auto& cls = p.classes[i.imm];
             check(!cls.abstract, "cannot instantiate interface");
-            check(i.args.size() == cls.fields.size(), "missing field");
+            size_t inherited = 0;
+            if (i.op == Op::Extend) {
+                check(cls.base >= 0, "extend requires a base class");
+                auto& parent = p.classes[cls.base];
+                check(read(i.b) == parent.name, "expected exact constructor base");
+                inherited = parent.fields.size();
+            }
+            check(i.args.size() + inherited == cls.fields.size(), "missing field");
             for (size_t j = 0; j < i.args.size(); ++j)
-                read(i.args[j], cls.fields[j].type);
+                read(i.args[j], cls.fields[inherited + j].type);
             write(cls.name);
             break;
         }

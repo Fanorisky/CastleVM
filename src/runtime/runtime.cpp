@@ -203,6 +203,14 @@ CvValue cv_new(CvContext* c, int cls, int n, const CvValue* args) {
     object(v).cls = cls;
     return v;
 }
+CvValue cv_extend(CvValue parent, int base, int derived, int count, const CvValue* fields) {
+    auto& instance = object(parent);
+    if (parent.tag != CV_OBJECT || instance.cls != base)
+        throw std::runtime_error("constructor base class mismatch");
+    if (count) instance.values.insert(instance.values.end(), fields, fields + count);
+    instance.cls = derived;
+    return parent;
+}
 CvValue cv_get(CvValue obj, int64_t i) {
     auto& o = object(obj);
     bounds(o, i);
