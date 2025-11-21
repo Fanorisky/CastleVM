@@ -166,6 +166,7 @@ Program load(std::istream& in) {
             throw std::runtime_error("bad Castle bytecode header or version");
     }
     Program p;
+    p.inputVersion = r.version;
     p.entry = r.number();
     p.files.resize(r.count(sizeof(std::string), 1024));
     for (auto& file : p.files)
@@ -197,7 +198,7 @@ Program load(std::istream& in) {
     return p;
 }
 void disassemble(const Program& p, std::ostream& out) {
-    out << "Castle bytecode v" << bytecodeVersion << ", entry f" << p.entry << "\n";
+    out << "Castle bytecode v" << p.inputVersion << ", entry f" << p.entry << "\n";
     for (size_t i = 0; i < p.functions.size(); ++i) {
         auto& f = p.functions[i];
         out << "\nf" << i << " " << f.name << "(";
