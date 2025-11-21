@@ -1,0 +1,6 @@
+@PACKAGE_INIT@
+include(CMakeFindDependencyMacro)
+if(NOT "@CASTLEVM_PLATFORM_PACKAGE@" STREQUAL "")
+    find_dependency(@CASTLEVM_PLATFORM_PACKAGE@ CONFIG)
+endif()
+include("${CMAKE_CURRENT_LIST_DIR}/CastleVMTargets.cmake")

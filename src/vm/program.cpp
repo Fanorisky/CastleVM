@@ -2,10 +2,6 @@
 #include <algorithm>
 
 namespace rook {
-Diagnostic::Diagnostic(std::string path, Loc loc, std::string msg)
-    : std::runtime_error(path + ":" + std::to_string(loc.line) + ":" + std::to_string(loc.column) +
-                         ": error: " + msg),
-      path(std::move(path)), message(std::move(msg)), loc(loc) {}
 const char* opname(Op op) {
     static const char* names[] = {
 #define ROOK_NAME(op) #op,

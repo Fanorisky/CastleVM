@@ -1,7 +1,9 @@
 #include "rook/program.hpp"
 #include <algorithm>
 #include <deque>
+#include <optional>
 #include <set>
+#include <string_view>
 
 namespace rook {
 namespace {
