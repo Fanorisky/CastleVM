@@ -1,0 +1,158 @@
+#include "rook/embed.h"
+#include "rook/vm.hpp"
+#include <iostream>
+#include <sstream>
+
+using namespace rook;
+namespace {
+void require(bool condition, const char* label) {
+    if (!condition) throw std::runtime_error(label);
+}
+template <class F> void reject(F fn, const std::string& expected) {
+    try {
+        fn();
+    } catch (const std::exception& error) {
+        if (std::string(error.what()).find(expected) == std::string::npos) throw;
+        return;
+    }
+    throw std::runtime_error("expected error containing " + expected);
+}
+Program sample() {
+    Program p;
+    p.entry = 0;
+    p.files = {"example.rook"};
+    p.functions.push_back({"main", "Int", 0, {{"Int", "first"}, {"Int", "second"}}, {}, {}});
+    p.functions[0].code = {{Op::Int, {}, 0, -1, -1, 20, {}},
+                           {Op::Int, {}, 1, -1, -1, 22, {}},
+                           {Op::AddI, {}, 0, 0, 1, 0, {}},
+                           {Op::Return, {}, 0, -1, -1, 0, {}}};
+    return p;
+}
+void codec() {
+    auto p = sample();
+    std::ostringstream out;
+    save(p, out);
+    auto bytes = out.str();
+    require(bytes.at(4) == bytecodeVersion, "incorrect header");
+    for (int version = 1; version <= bytecodeVersion; ++version) {
+        // A class-free program using only original opcodes has the same payload in each format.
+        bytes[4] = char(version);
+        std::istringstream in(bytes);
+        auto loaded = load(in);
+        require(loaded.inputVersion == version && VM(loaded).run() == 42, "legacy bytecode");
+        std::ostringstream encoded;
+        save(loaded, encoded);
+        require(encoded.str() == out.str(), "noncanonical bytecode");
+    }
+    for (size_t i = 0; i < bytes.size(); ++i) {
+        std::istringstream in(bytes.substr(0, i));
+        reject([&] { load(in); }, "bytecode");
+    }
+    std::istringstream extra(bytes + "x");
+    reject([&] { load(extra); }, "trailing");
+    bytes[4] = 99;
+    std::istringstream future(bytes);
+    reject([&] { load(future); }, "version");
+    auto& code = p.functions[0].code;
+    code[1] = {Op::Jump, {}, -1, -1, -1, 2, {}};
+    reject([&] { verify(p); }, "uninitialized register");
+    code[1].imm = 100;
+    reject([&] { verify(p); }, "index out of range");
+    code[1].op = Op::Count;
+    reject([&] { verify(p); }, "unknown opcode");
+}
+void host() {
+    auto p = sample();
+    p.externals.push_back({"award", "Int", 1, {{"Int", "value"}}, {}, {}});
+    p.functions[0].code[2] = {Op::External, {}, 0, -1, -1, 0, {1}};
+    reject([&] { VM(p).run(); }, "unbound native function");
+    int bonus = 20;
+    CvBinding binding{"award",
+                      [](CvContext*, const CvValue* args, int count, void* user) {
+                          if (count != 1 || args[0].tag != CV_INT) return cv_void();
+                          return cv_add(args[0], cv_int(*static_cast<int*>(user)));
+                      },
+                      &bonus};
+    CvHost config{};
+    config.bindings = &binding;
+    config.count = 1;
+    std::ostringstream out;
+    save(p, out);
+    const auto bytes = out.str();
+    char error[16];
+    int status = 0;
+    auto run = [&] {
+        return cv_run_bytes(bytes.data(), bytes.size(), &config, &status, error, sizeof error);
+    };
+    require(!run() && status == 42 && !error[0], "C binding");
+    config.instruction_limit = 2;
+    require(run() && !status && error[0] && !error[15], "C host error buffer");
+    config.instruction_limit = 0;
+    config.bindings = nullptr;
+    require(run() && !status && error[0], "missing host bindings");
+}
+struct Mock : Platform {
+    int count = 0;
+    CvValue call(CvBuiltin op, const CvValue*) override {
+        if (op == CV_Present) {
+            ++count;
+            return cv_void();
+        }
+        if (op == CV_Frame) return cv_int(count);
+        throw std::runtime_error("unexpected platform call");
+    }
+    void finish() override { require(count == 1, "invalid frame count"); }
+};
+void platform() {
+    auto p = sample();
+    p.functions[0].code = {{Op::Builtin, {}, -1, -1, -1, CV_Present, {}},
+                           {Op::Builtin, {}, 0, -1, -1, CV_Frame, {}},
+                           {Op::Return, {}, 0, -1, -1, 0, {}}};
+    reject([&] { VM(p).run(); }, "no game platform linked");
+    Options opts;
+    opts.platformFactory = [](const Options&) -> std::unique_ptr<Platform> {
+        return std::make_unique<Mock>();
+    };
+    require(VM(p, opts).run() == 1 && VM(p, opts).run() == 1, "per-VM platform ownership");
+    opts.platformFactory = [](const Options&) -> std::unique_ptr<Platform> { return nullptr; };
+    reject([&] { VM(p, opts).run(); }, "platform factory returned null");
+}
+void heap() {
+    CvContext ctx;
+    auto root = cv_array(&ctx, 0, nullptr);
+    cv_push(root, root);
+    cv_push(root, cv_string(&ctx, "reachable"));
+    Frame owner{};
+    owner.regs = std::make_unique<CvValue[]>(1);
+    owner.regs[0] = root;
+    CvFunction fn{"host", 1, 0};
+    ctx.module.functions = &fn;
+    ctx.stack.push_back(std::move(owner));
+    ctx.collect();
+    require(ctx.heap.size() == 2 && std::string(cv_chars(cv_get(root, 1))) == "reachable",
+            "live cycle");
+    ctx.stack.clear();
+    ctx.collect();
+    require(ctx.heap.empty(), "unreachable cycle");
+}
+} // namespace
+int main(int argc, char** argv) {
+    try {
+        if (argc != 2) return 2;
+        std::string name = argv[1];
+        if (name == "codec")
+            codec();
+        else if (name == "host")
+            host();
+        else if (name == "platform")
+            platform();
+        else if (name == "heap")
+            heap();
+        else
+            return 2;
+        return 0;
+    } catch (const std::exception& e) {
+        std::cerr << e.what() << "\n";
+        return 1;
+    }
+}

@@ -13,3 +13,9 @@ set_tests_properties(profile PROPERTIES FIXTURES_REQUIRED bytecode
     PASS_REGULAR_EXPRESSION "Castle profile: 3 instructions")
 add_test(NAME cli_limit COMMAND castlevm "${sample}" --limit 2)
 set_tests_properties(cli_limit PROPERTIES FIXTURES_REQUIRED bytecode WILL_FAIL TRUE)
+
+add_executable(castle_tests runtime.cpp)
+target_link_libraries(castle_tests PRIVATE CastleVM::castle)
+foreach(test codec host platform heap)
+    add_test(NAME runtime_${test} COMMAND castle_tests ${test})
+endforeach()
