@@ -19,3 +19,9 @@ target_link_libraries(castle_tests PRIVATE CastleVM::castle)
 foreach(test codec host platform heap)
     add_test(NAME runtime_${test} COMMAND castle_tests ${test})
 endforeach()
+
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CASTLEVM_SANITIZE)
+    add_test(NAME sdk_distribution COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/distribution.sh"
+        "${PROJECT_BINARY_DIR}")
+    set_tests_properties(sdk_distribution PROPERTIES TIMEOUT 180)
+endif()
