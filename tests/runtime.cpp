@@ -117,6 +117,35 @@ void platform() {
     opts.platformFactory = [](const Options&) -> std::unique_ptr<Platform> { return nullptr; };
     reject([&] { VM(p, opts).run(); }, "platform factory returned null");
 }
+void buffers() {
+    CvContext ctx;
+    CvFunction fn{"test", 1, 0};
+    ctx.module.functions = &fn;
+    int64_t capacity = 0;
+    auto grow = [&](void* p, int64_t hint) {
+        return static_cast<int64_t*>(cv_grow_buffer(&ctx, p, &capacity, sizeof(int64_t), hint));
+    };
+    reject([&] { grow(nullptr, 1); }, "invalid local buffer");
+    cv_enter(&ctx, 0, nullptr);
+    auto* first = grow(nullptr, 2);
+    first[0] = 42;
+    first[1] = 7;
+    auto* second = grow(nullptr, 1);
+    second[0] = 8;
+    first = grow(first, 2);
+    require(capacity == 4 && first[0] == 42 && first[1] == 7, "local buffer growth");
+    second = grow(second, 1);
+    require(capacity == 2 && second[0] == 8, "independent local buffer growth");
+    cv_enter(&ctx, 0, nullptr);
+    reject([&] { grow(first, 2); }, "unknown local buffer");
+    reject([&] { cv_grow_buffer(&ctx, nullptr, &capacity, SIZE_MAX, 1); }, "capacity exceeded");
+    grow(nullptr, INT64_MAX);
+    require(capacity > 0 && capacity <= 131072, "bounded initial capacity");
+    cv_leave(&ctx, cv_void());
+    ctx.collect();
+    require(first[1] == 7 && second[0] == 8 && ctx.heap.empty(), "untraced frame buffer");
+    cv_leave(&ctx, cv_void());
+}
 void heap() {
     CvContext ctx;
     auto root = cv_array(&ctx, 0, nullptr);
@@ -152,6 +181,8 @@ int main(int argc, char** argv) {
             platform();
         else if (name == "heap")
             heap();
+        else if (name == "buffers")
+            buffers();
         else
             return 2;
         return 0;

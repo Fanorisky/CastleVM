@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <charconv>
 #include <cmath>
+#include <cstring>
 #include <iomanip>
 #include <iostream>
 #include <limits>
@@ -212,6 +213,37 @@ CvValue cv_extend(CvValue parent, int base, int derived, int count, const CvValu
 void cv_bounds_error(int64_t index, size_t length) {
     throw std::runtime_error("index " + std::to_string(index) + " out of bounds for length " +
                              std::to_string(length));
+}
+void* cv_grow_buffer(CvContext* ctx, void* previous, int64_t* capacity, size_t stride,
+                     int64_t hint) {
+    if (ctx->stack.empty() || !capacity || !stride)
+        throw std::runtime_error("invalid local buffer");
+    auto& frame = ctx->stack.back();
+    auto* buffer = &frame.buffer;
+    if (!previous) {
+        if (buffer->storage) buffer = &frame.moreBuffers.emplace_back();
+    } else if (previous != buffer->storage.get()) {
+        auto it = std::ranges::find_if(
+            frame.moreBuffers, [&](const LocalBuffer& b) { return previous == b.storage.get(); });
+        if (it == frame.moreBuffers.end()) throw std::runtime_error("unknown local buffer");
+        buffer = &*it;
+    }
+    // Bound the first reservation even when the loop limit is supplied by
+    // untrusted input. Large buffers grow only as their elements are produced.
+    size_t maximum = std::min<uint64_t>(INT64_MAX, PTRDIFF_MAX / stride);
+    size_t old = buffer->bytes / stride;
+    if (old >= maximum || buffer->bytes % stride)
+        throw std::runtime_error("array capacity exceeded");
+    size_t initial = std::max(size_t(1), size_t(1024 * 1024) / stride);
+    size_t count = old ? (old > maximum / 2 ? maximum : old * 2)
+                       : std::min<uint64_t>(hint > 0 ? hint : 1, initial);
+    size_t bytes = count * stride;
+    auto storage = std::make_unique_for_overwrite<unsigned char[]>(bytes);
+    if (previous) std::memcpy(storage.get(), previous, buffer->bytes);
+    buffer->storage = std::move(storage);
+    buffer->bytes = bytes;
+    *capacity = int64_t(count);
+    return buffer->storage.get();
 }
 CvValue cv_get(CvValue obj, int64_t i) {
     auto& o = object(obj);
