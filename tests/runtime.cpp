@@ -117,6 +117,35 @@ void platform() {
     opts.platformFactory = [](const Options&) -> std::unique_ptr<Platform> { return nullptr; };
     reject([&] { VM(p, opts).run(); }, "platform factory returned null");
 }
+void nestedReload() {
+    auto p = sample();
+    p.functions[0].code = {{Op::Call, {}, -1, -1, -1, 1, {}},
+                           {Op::Call, {}, 0, -1, -1, 2, {}},
+                           {Op::Return, {}, 0, -1, -1, 0, {}}};
+    p.functions.push_back(
+        {"render",
+         "Void",
+         0,
+         {},
+         {{Op::Builtin, {}, -1, -1, -1, CV_Present, {}}, {Op::Return, {}, -1, -1, -1, 0, {}}},
+         {}});
+    p.functions.push_back({"score",
+                           "Int",
+                           0,
+                           {{"Int", "points"}},
+                           {{Op::Int, {}, 0, -1, -1, 1, {}}, {Op::Return, {}, 0, -1, -1, 0, {}}},
+                           {}});
+    Options opts;
+    opts.platformFactory = [](const Options&) -> std::unique_ptr<Platform> {
+        return std::make_unique<Mock>();
+    };
+    VM vm(p, opts);
+    p.functions[2].code[0].imm = 42;
+    vm.watch([&]() -> std::optional<Program> { return p; });
+    require(vm.run() == 42 && vm.context().ticks == 7, "caller did not resume after nested reload");
+    opts.limit = 6;
+    reject([&] { VM(p, opts).run(); }, "instruction limit exceeded\n  at main (example.rook:1:1)");
+}
 void frames() {
     CvContext ctx;
     CvFunction fns[] = {{"first", 4, 1}, {"second", 4, 0}, {"large", 2048, 0}, {"empty", 0, 0}};
@@ -246,6 +275,8 @@ int main(int argc, char** argv) {
             host();
         else if (name == "platform")
             platform();
+        else if (name == "reload")
+            nestedReload();
         else if (name == "heap")
             heap();
         else if (name == "buffers")

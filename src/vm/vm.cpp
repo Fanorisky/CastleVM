@@ -185,13 +185,14 @@ int VM::run() {
 }
 CvValue VM::call(int id, const CvValue* args) {
     auto* r = cv_enter(&ctx, id, args);
+    const Ins* code = p.functions[id].code.data();
     size_t pc = 0;
     CvValue local[8];
     std::vector<CvValue> overflow;
     while (true) {
-        auto& ins = p.functions[id].code[pc++];
+        auto& ins = code[pc++];
         auto l = ins.loc;
-        cv_tick(&ctx, l.file, l.line, l.column);
+        ctx.tick(l);
         if (debugger) debugger->visit(p, ctx, l);
         int a = ins.a, b = ins.b, c = ins.c;
         auto k = ins.imm;
@@ -322,13 +323,16 @@ CvValue VM::call(int id, const CvValue* args) {
             for (int j = 0; j < n; ++j)
                 data[j] = r[ins.args[j]];
             CvValue result;
-            if (op == Op::Call)
-                result = call(int(k), data);
-            else if (op == Op::Dispatch)
-                result = call(cv_dispatch(&ctx, data[0], int(k)), data);
-            else if (op == Op::Virtual)
-                result = call(cv_method(&ctx, data[0], int(k)), data);
-            else if (op == Op::Builtin)
+            if (op == Op::Call || op == Op::Dispatch || op == Op::Virtual) {
+                int target = int(k);
+                if (op == Op::Dispatch)
+                    target = cv_dispatch(&ctx, data[0], target);
+                else if (op == Op::Virtual)
+                    target = cv_method(&ctx, data[0], target);
+                result = call(target, data);
+                // A presentation in a nested call can replace the program.
+                code = p.functions[id].code.data();
+            } else if (op == Op::Builtin)
                 result = cv_builtin(&ctx, int(k), data);
             else if (op == Op::External) {
                 const auto& fn = p.externals[k];
@@ -340,7 +344,10 @@ CvValue VM::call(int id, const CvValue* args) {
             else
                 result = cv_array(&ctx, n, data);
             if (a >= 0) r[a] = result;
-            if (reload && op == Op::Builtin && k == CV_Present) reloadAtFrame();
+            if (reload && op == Op::Builtin && k == CV_Present) {
+                reloadAtFrame();
+                code = p.functions[id].code.data();
+            }
             break;
         }
         default:

@@ -189,12 +189,7 @@ CvValue* cv_enter(CvContext* ctx, int fn, const CvValue* args) {
     return ctx->stack.back().regs.get();
 }
 void cv_tick(CvContext* ctx, int file, int line, int column) {
-    auto& frame = ctx->stack.back();
-    frame.loc = {file, line, column};
-    ++ctx->ticks;
-    if (ctx->options.limit && ctx->ticks > ctx->options.limit)
-        throw std::runtime_error("instruction limit exceeded");
-    if (ctx->options.profile) ++ctx->stats[frame.fn].instructions;
+    ctx->tick({file, line, column});
 }
 CvValue cv_leave(CvContext* ctx, CvValue value) {
     auto& frame = ctx->stack.back();
