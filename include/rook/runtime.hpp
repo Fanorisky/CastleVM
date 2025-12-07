@@ -1,6 +1,7 @@
 #pragma once
 #include "rook/castle.h"
 #include "rook/program.hpp"
+#include <array>
 #include <chrono>
 #include <map>
 #include <memory>
@@ -58,6 +59,9 @@ struct CvContext {
     CvModule module{};
     rook::Options options;
     std::vector<rook::Frame> stack;
+    // At most one inactive block per register count. Only active frames are
+    // GC roots, and every reused slot is initialized on entry.
+    std::array<std::unique_ptr<CvValue[]>, 129> registerCache{};
     std::vector<CvValue> scratch;
     std::vector<std::unique_ptr<rook::HeapObject>> heap;
     std::map<int, rook::Stats> stats;

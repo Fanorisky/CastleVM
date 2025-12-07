@@ -117,6 +117,48 @@ void platform() {
     opts.platformFactory = [](const Options&) -> std::unique_ptr<Platform> { return nullptr; };
     reject([&] { VM(p, opts).run(); }, "platform factory returned null");
 }
+void frames() {
+    CvContext ctx;
+    CvFunction fns[] = {{"first", 4, 1}, {"second", 4, 0}, {"large", 2048, 0}, {"empty", 0, 0}};
+    ctx.module.functions = fns;
+    auto value = cv_int(99);
+    auto* outer = cv_enter(&ctx, 0, &value);
+    outer[3] = cv_string(&ctx, "outer");
+    auto* nested = cv_enter(&ctx, 1, nullptr);
+    nested[2] = cv_array(&ctx, 0, nullptr);
+    require(outer != nested && ctx.slots == 8, "overlapping frames");
+    cv_leave(&ctx, cv_void());
+    ctx.collect();
+    require(ctx.heap.size() == 1 && outer[0].i == 99 && std::string(cv_chars(outer[3])) == "outer",
+            "inactive registers retained a root");
+    auto* reused = cv_enter(&ctx, 0, outer);
+    require(reused == nested && reused[0].i == 99 && reused[2].tag == CV_VOID && reused[2].i == 0,
+            "reused registers not initialized");
+    ctx.collect();
+    cv_leave(&ctx, cv_void());
+    cv_leave(&ctx, cv_void());
+    auto* large = cv_enter(&ctx, 2, nullptr);
+    require(large[2047].tag == CV_VOID, "large frame not initialized");
+    cv_leave(&ctx, cv_void());
+    for (int i = 0; i < 256; ++i)
+        cv_enter(&ctx, 3, nullptr);
+    reject([&] { cv_enter(&ctx, 3, nullptr); }, "stack overflow");
+    for (int i = 0; i < 256; ++i)
+        cv_leave(&ctx, cv_void());
+    ctx.collect();
+    require(ctx.slots == 0 && ctx.heap.empty(), "dirty stack after recursion");
+    auto p = sample();
+    p.externals.push_back({"total", "Int", 12, std::vector<Slot>(12, {"Int", "arg"}), {}, {}});
+    p.functions[0].code[2] = {Op::External, {}, 0, -1, -1, 0, {0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1}};
+    VM vm(p);
+    vm.bind("total", [](CvContext*, const CvValue* args, int n, void*) {
+        int64_t sum = 0;
+        for (int i = 0; i < n; ++i)
+            sum += args[i].i;
+        return cv_int(sum);
+    });
+    require(vm.run() == 252 && vm.context().ticks == 4, "wide arguments");
+}
 void buffers() {
     CvContext ctx;
     CvFunction fn{"test", 1, 0};
@@ -183,6 +225,8 @@ int main(int argc, char** argv) {
             heap();
         else if (name == "buffers")
             buffers();
+        else if (name == "frames")
+            frames();
         else
             return 2;
         return 0;
