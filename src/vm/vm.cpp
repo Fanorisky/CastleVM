@@ -1,4 +1,5 @@
 #include "rook/vm.hpp"
+#include "../runtime/values.hpp"
 #include <algorithm>
 #include <bit>
 #include <iostream>
@@ -240,10 +241,10 @@ template <bool observed> CvValue VM::call(int id, const CvValue* args) {
             r[a] = cv_mul(r[b], r[c]);
             break;
         case Op::DivI:
-            r[a] = cv_div(r[b], r[c]);
+            r[a] = detail::divide(r[b], r[c]);
             break;
         case Op::ModI:
-            r[a] = cv_mod(r[b], r[c]);
+            r[a] = detail::remainder(r[b], r[c]);
             break;
         case Op::NegI:
             r[a] = cv_sub(cv_int(0), r[b]);
@@ -293,19 +294,19 @@ template <bool observed> CvValue VM::call(int id, const CvValue* args) {
         case Op::Return:
             return cv_leave(&ctx, a < 0 ? cv_void() : r[a]);
         case Op::Get:
-            r[a] = cv_get(r[b], k);
+            r[a] = detail::item(r[b], k);
             break;
         case Op::Set:
-            cv_set(r[a], k, r[b]);
+            detail::item(r[a], k) = r[b];
             break;
         case Op::Load:
-            r[a] = cv_get(r[b], r[c].i);
+            r[a] = detail::item(r[b], r[c].i);
             break;
         case Op::Store:
-            cv_set(r[a], r[b].i, r[c]);
+            detail::item(r[a], r[b].i) = r[c];
             break;
         case Op::Length:
-            r[a] = cv_length(r[b]);
+            r[a] = detail::length(r[b]);
             break;
         case Op::Push:
             cv_push(r[a], r[b]);

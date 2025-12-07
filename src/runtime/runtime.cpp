@@ -1,4 +1,4 @@
-#include "rook/runtime.hpp"
+#include "values.hpp"
 #include <algorithm>
 #include <charconv>
 #include <cmath>
@@ -11,13 +11,8 @@
 using namespace rook;
 namespace {
 using namespace std::string_literals;
-HeapObject& object(CvValue v) {
-    if (v.tag < CV_STRING || !v.obj) throw std::runtime_error("expected heap object");
-    return *static_cast<HeapObject*>(v.obj);
-}
-void bounds(const HeapObject& obj, int64_t i) {
-    if (uint64_t(i) >= obj.values.size()) cv_bounds_error(i, obj.values.size());
-}
+using detail::bounds;
+using detail::object;
 CvValue stringValue(CvContext* ctx, std::string text) {
     if (ctx->options.stringBudget) {
         if (text.size() > ctx->options.stringBudget - ctx->stringBytes)
@@ -263,14 +258,10 @@ void* cv_grow_buffer(CvContext* ctx, void* previous, int64_t* capacity, size_t s
     return buffer->storage.get();
 }
 CvValue cv_get(CvValue obj, int64_t i) {
-    auto& o = object(obj);
-    bounds(o, i);
-    return o.values[i];
+    return detail::item(obj, i);
 }
 void cv_set(CvValue obj, int64_t i, CvValue v) {
-    auto& o = object(obj);
-    bounds(o, i);
-    o.values[i] = v;
+    detail::item(obj, i) = v;
 }
 int cv_dispatch(CvContext* c, CvValue v, int signature) {
     const auto* table = c->module.classes[object(v).cls].dispatch;
@@ -282,7 +273,7 @@ int cv_method(CvContext* c, CvValue v, int slot) {
     return c->module.classes[object(v).cls].methods[slot];
 }
 CvValue cv_length(CvValue v) {
-    return cv_int(v.tag == CV_STRING ? object(v).text.size() : object(v).values.size());
+    return detail::length(v);
 }
 void cv_push(CvValue v, CvValue item) {
     object(v).values.push_back(item);
@@ -320,14 +311,10 @@ CvValue cv_equal(CvValue a, CvValue b) {
     }
 }
 CvValue cv_div(CvValue a, CvValue b) {
-    if (!b.i) throw std::runtime_error("division by zero");
-    if (a.i == INT64_MIN && b.i == -1) return a;
-    return cv_int(a.i / b.i);
+    return detail::divide(a, b);
 }
 CvValue cv_mod(CvValue a, CvValue b) {
-    if (!b.i) throw std::runtime_error("remainder by zero");
-    if (b.i == -1) return cv_int(0);
-    return cv_int(a.i % b.i);
+    return detail::remainder(a, b);
 }
 CvValue cv_fdiv(CvValue a, CvValue b) {
     if (!b.f) throw std::runtime_error("division by zero");
