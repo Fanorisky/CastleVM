@@ -17,7 +17,7 @@ class VM {
     CvContext ctx;
     struct Debugger;
     std::unique_ptr<Debugger> debugger;
-    CvValue call(int id, const CvValue* args);
+    template <bool observed> CvValue call(int id, const CvValue* args);
 
   public:
     explicit VM(Program, Options = {});
