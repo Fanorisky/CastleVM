@@ -103,14 +103,16 @@ void parseOptions(Options& o, const std::vector<std::string>& args) {
 } // namespace rook
 CvValue CvContext::allocate(CvTag tag) {
     if (!inNative && heap.size() >= threshold) collect();
-    auto& ptr = heap.emplace_back(std::make_unique<HeapObject>());
+    auto& ptr = spareCount ? heap.emplace_back(std::move(spareObjects[--spareCount]))
+                           : heap.emplace_back(std::make_unique<HeapObject>());
     CvValue v;
     v.tag = tag;
     v.obj = ptr.get();
     return v;
 }
 void CvContext::collect() {
-    std::vector<HeapObject*> work;
+    auto& work = markWork;
+    work.clear();
     auto mark = [&](CvValue v) {
         if (v.tag < CV_STRING) return;
         auto& o = object(v);
@@ -128,7 +130,20 @@ void CvContext::collect() {
         for (auto v : o->values)
             mark(v);
     }
-    std::erase_if(heap, [](auto& ptr) { return !ptr->marked; });
+    std::erase_if(heap, [&](auto& ptr) {
+        if (ptr->marked) return false;
+        // Keep small backing stores for subsequent values, with no outgoing
+        // references, class metadata, string contents or oversized capacity.
+        if (spareCount < spareObjects.size() && ptr->values.capacity() <= 16 &&
+            ptr->text.capacity() <= 64) {
+            ptr->values.clear();
+            ptr->text.clear();
+            ptr->cls = -1;
+            spareObjects[spareCount++] = std::move(ptr);
+        }
+        return true;
+    });
+    if (work.capacity() > 4096) std::vector<HeapObject*>().swap(work);
     for (auto& ptr : heap)
         ptr->marked = false;
     threshold = std::max(size_t(256), heap.size() * 2);
