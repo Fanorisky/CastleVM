@@ -75,6 +75,8 @@ struct Program {
     int inputVersion = bytecodeVersion;
     std::vector<int> dispatchTable(const Class&) const;
     int classId(const std::string& name) const;
+    // Return the constructed class of a verified field-for-field copy, or -1.
+    int recordCopy(const Function&) const;
     bool assignable(const std::string& from, const std::string& to) const;
 };
 struct Builtin {

@@ -117,6 +117,49 @@ void platform() {
     opts.platformFactory = [](const Options&) -> std::unique_ptr<Platform> { return nullptr; };
     reject([&] { VM(p, opts).run(); }, "platform factory returned null");
 }
+void recordCopy() {
+    auto p = sample();
+    p.classes.push_back({"Pair", -1, {{"Int", "x"}, {"Int", "y"}}, {}, false, {}});
+    auto& main = p.functions[0];
+    main.regs.insert(main.regs.end(), {{"Pair", "source"}, {"Pair", "copy"}});
+    main.code.resize(2);
+    main.code.insert(main.code.end(), {{Op::New, {}, 2, -1, -1, 0, {0, 1}},
+                                       {Op::Call, {}, 3, -1, -1, 1, {2}},
+                                       {Op::Set, {}, 3, 1, -1, 0, {}},
+                                       {Op::Get, {}, 0, 2, -1, 0, {}},
+                                       {Op::Get, {}, 1, 3, -1, 1, {}},
+                                       {Op::AddI, {}, 0, 0, 1, 0, {}},
+                                       {Op::Return, {}, 0, -1, -1, 0, {}}});
+    p.functions.push_back({"duplicate",
+                           "Pair",
+                           1,
+                           {{"Pair", "src"}, {"Int", "x"}, {"Int", "y"}, {"Pair", "dst"}},
+                           {{Op::Get, {}, 1, 0, -1, 0, {}},
+                            {Op::Get, {}, 2, 0, -1, 1, {}},
+                            {Op::New, {}, 3, -1, -1, 0, {1, 2}},
+                            {Op::Return, {}, 3, -1, -1, 0, {}}},
+                           {}});
+    verify(p);
+    auto& copy = p.functions[1];
+    require(p.recordCopy(copy) == 0, "structural copy recognition");
+    VM fast(p);
+    require(fast.run() == 42 && fast.context().ticks == 13 && fast.context().heap.size() == 2,
+            "copy lost identity or ticks");
+    Options opts;
+    opts.limit = 6;
+    reject([&] { VM(p, opts).run(); }, "at duplicate (example.rook:1:1)");
+    opts.limit = 13;
+    opts.profile = true;
+    VM checked(p, opts);
+    require(checked.run() == 42 && checked.context().stats.at(1).instructions == 4,
+            "profile lost copy instructions");
+    copy.name = "Pair.$copy";
+    copy.code[2].args = {2, 1};
+    require(p.recordCopy(copy) < 0 && VM(p).run() == 40, "reordered fields misidentified as copy");
+    copy.code[1].a = 1;
+    copy.code[2].args = {1, 1};
+    require(p.recordCopy(copy) < 0 && VM(p).run() == 42, "overwritten field misidentified as copy");
+}
 void nestedReload() {
     auto p = sample();
     p.functions[0].code = {{Op::Call, {}, -1, -1, -1, 1, {}},
@@ -277,6 +320,8 @@ int main(int argc, char** argv) {
             platform();
         else if (name == "reload")
             nestedReload();
+        else if (name == "copy")
+            recordCopy();
         else if (name == "heap")
             heap();
         else if (name == "buffers")

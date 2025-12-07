@@ -11,6 +11,7 @@ class VM {
     void reloadAtFrame();
     std::vector<const char*> files;
     std::vector<CvFunction> functions;
+    std::vector<int> copyClasses;
     std::vector<CvClass> classes;
     std::vector<std::vector<int>> dispatch;
     CvContext ctx;
