@@ -164,6 +164,9 @@ void CvContext::finish() {
         std::cerr << s.calls << "\t" << s.instructions << "\t" << s.seconds * 1000 << "\t"
                   << module.functions[id].name << "\n";
 }
+int cv_stack_fits(const CvContext* ctx, size_t frames, size_t registers) {
+    return ctx->stackFits(frames, registers);
+}
 CvValue* cv_enter(CvContext* ctx, int fn, const CvValue* args) {
     auto& f = ctx->module.functions[fn];
     if (!ctx->canEnter(fn)) throw std::runtime_error("stack overflow");

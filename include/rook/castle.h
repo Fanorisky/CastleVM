@@ -106,6 +106,8 @@ CvValue cv_mod(CvValue, CvValue);
 CvValue cv_fdiv(CvValue, CvValue);
 CvValue cv_builtin(CvContext*, int, const CvValue*);
 CvValue cv_external(CvContext*, const char*, CvTag, const CvValue*, int);
+/* Test headroom before a native call sequence elides logical frames. */
+int cv_stack_fits(const CvContext*, size_t frames, size_t registers);
 CvValue* cv_enter(CvContext*, int, const CvValue*);
 void cv_tick(CvContext*, int, int, int);
 CvValue cv_leave(CvContext*, CvValue);
