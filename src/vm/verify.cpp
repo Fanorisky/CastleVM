@@ -30,7 +30,7 @@ struct Verifier {
             name.remove_suffix(1);
         }
         check(name == "Int" || name == "Bool" || name == "String" || name == "Float" ||
-                  p.classId(std::string(name)) >= 0,
+                  (name == "Float32" && p.inputVersion >= 4) || p.classId(std::string(name)) >= 0,
               "invalid type");
     }
     void header(const Function& f, bool external) const {
@@ -54,8 +54,8 @@ struct Verifier {
         for (auto& cls : p.classes) {
             auto& name = cls.name;
             check(!name.empty() && name != "Void" && name != "Int" && name != "Float" &&
-                      name != "String" && name != "Bool" && name != "*" && !arrayType(name) &&
-                      seen.insert(name).second,
+                      name != "Float32" && name != "String" && name != "Bool" && name != "*" &&
+                      !arrayType(name) && seen.insert(name).second,
                   "invalid class name");
             if (cls.abstract)
                 check(cls.fields.empty() && cls.base == -1 && cls.contracts.empty(),
@@ -181,6 +181,10 @@ struct Verifier {
         case Op::Float:
             write("Float");
             break;
+        case Op::Float32:
+            check(uint64_t(i.imm) <= UINT32_MAX, "bad Float32 literal");
+            write("Float32");
+            break;
         case Op::String:
             index(i.imm, p.strings);
             write("String");
@@ -193,6 +197,14 @@ struct Verifier {
         case Op::Widen:
             read(i.b, "Int");
             write("Float");
+            break;
+        case Op::WidenF32:
+            read(i.b, "Float32");
+            write("Float");
+            break;
+        case Op::NegF32:
+            read(i.b, "Float32");
+            write("Float32");
             break;
         case Op::Not:
             read(i.b, "Bool");
@@ -219,6 +231,12 @@ struct Verifier {
         case Op::DivF:
             pair("Float", "Float");
             break;
+        case Op::AddF32:
+        case Op::SubF32:
+        case Op::MulF32:
+        case Op::DivF32:
+            pair("Float32", "Float32");
+            break;
         case Op::Concat:
             pair("String", "String");
             break;
@@ -234,6 +252,10 @@ struct Verifier {
         case Op::LessF:
         case Op::LeF:
             pair("Float", "Bool");
+            break;
+        case Op::LessF32:
+        case Op::LeF32:
+            pair("Float32", "Bool");
             break;
         case Op::Unless:
             read(i.a, "Bool");

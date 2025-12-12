@@ -9,6 +9,7 @@
 #include <sstream>
 
 using namespace rook;
+static_assert(sizeof(float) == 4 && std::numeric_limits<float>::is_iec559);
 namespace {
 using namespace std::string_literals;
 using detail::bounds;
@@ -29,6 +30,7 @@ CvTag tagFor(const std::string& type) {
     if (type == "Void") return CV_VOID;
     if (type == "Int") return CV_INT;
     if (type == "Float") return CV_FLOAT;
+    if (type == "Float32") return CV_FLOAT32;
     if (type == "Bool") return CV_BOOL;
     if (type == "String") return CV_STRING;
     return arrayType(type) ? CV_ARRAY : CV_OBJECT;
@@ -37,9 +39,11 @@ std::string display(const CvContext& ctx, CvValue v) {
     switch (v.tag) {
     case CV_INT:
         return std::to_string(v.i);
+    case CV_FLOAT32:
     case CV_FLOAT: {
         char buffer[128];
-        auto result = std::to_chars(buffer, buffer + sizeof buffer, v.f);
+        auto result = v.tag == CV_FLOAT32 ? std::to_chars(buffer, buffer + sizeof buffer, v.f32)
+                                          : std::to_chars(buffer, buffer + sizeof buffer, v.f);
         return std::string(buffer, result.ptr);
     }
     case CV_BOOL:
@@ -109,7 +113,7 @@ void CvContext::collect() {
     auto& work = markWork;
     work.clear();
     auto mark = [&](CvValue v) {
-        if (v.tag < CV_STRING) return;
+        if (!detail::managed(v.tag)) return;
         auto& o = object(v);
         if (!o.marked) {
             o.marked = true;
@@ -304,6 +308,8 @@ CvValue cv_equal(CvValue a, CvValue b) {
     switch (a.tag) {
     case CV_FLOAT:
         return cv_bool(a.f == b.f);
+    case CV_FLOAT32:
+        return cv_bool(a.f32 == b.f32);
     case CV_STRING:
         return cv_bool(object(a).text == object(b).text);
     case CV_ARRAY:
@@ -322,6 +328,10 @@ CvValue cv_mod(CvValue a, CvValue b) {
 CvValue cv_fdiv(CvValue a, CvValue b) {
     if (!b.f) throw std::runtime_error("division by zero");
     return cv_float(a.f / b.f);
+}
+CvValue cv_fdiv32(CvValue a, CvValue b) {
+    if (!b.f32) throw std::runtime_error("division by zero");
+    return cv_float32(a.f32 / b.f32);
 }
 CvValue cv_external(CvContext* c, const char* name, CvTag result, const CvValue* args, int count) {
     auto it = c->bindings.find(name);
@@ -346,6 +356,8 @@ CvValue cv_builtin(CvContext* c, int op, const CvValue* a) {
         return cv_int(int64_t(a[0].f));
     case CV_ToFloat:
         return cv_float(double(a[0].i));
+    case CV_ToFloat32:
+        return cv_float32(cv_narrow(a[0].f));
     case CV_Assert:
         if (!a[0].i) throw std::runtime_error("assertion failed: " + object(a[1]).text);
         break;

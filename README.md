@@ -28,7 +28,7 @@ The last command prints `Hello from CastleVM!`. To execute the same file inside 
 | `castlevm program.rbc --profile` | Print function counts and inclusive timings to stderr |
 | `castlevm program.rbc --limit 1000000` | Stop after a million VM instructions |
 
-The loader accepts RBC 1, 2, and 3. The writer emits RBC 3. A successful run returns the integer result of `main`, or zero for a `Void` entry point. Use trusted programs and bindings. A verified program can still consume memory and call native code.
+The loader accepts RBC 1 through 4. The writer emits RBC 4. A successful run returns the integer result of `main`, or zero for a `Void` entry point. Use trusted programs and bindings. A verified program can still consume memory and call native code.
 
 ## Embed the VM
 

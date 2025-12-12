@@ -1,5 +1,7 @@
 #include "rook/embed.h"
 #include "rook/vm.hpp"
+#include <bit>
+#include <cmath>
 #include <iostream>
 #include <sstream>
 
@@ -60,6 +62,45 @@ void codec() {
     reject([&] { verify(p); }, "index out of range");
     code[1].op = Op::Count;
     reject([&] { verify(p); }, "unknown opcode");
+}
+void singlePrecision() {
+    auto p = sample();
+    auto& f = p.functions[0];
+    f.regs = {{"Float32", "x"}, {"Float32", "one"}, {"Float", "wide"}, {"Int", "result"}};
+    f.code = {{Op::Float32, {}, 0, -1, -1, std::bit_cast<uint32_t>(16777216.0f), {}},
+              {Op::Float32, {}, 1, -1, -1, std::bit_cast<uint32_t>(1.0f), {}},
+              {Op::AddF32, {}, 0, 0, 1, 0, {}},
+              {Op::WidenF32, {}, 2, 0, -1, 0, {}},
+              {Op::Builtin, {}, 3, -1, -1, CV_ToInt, {2}},
+              {Op::Return, {}, 3, -1, -1, 0, {}}};
+    std::stringstream stream;
+    save(p, stream);
+    require(VM(load(stream)).run() == 16777216, "binary32 arithmetic lost rounding");
+    auto bytes = stream.str();
+    bytes[4] = 3;
+    std::istringstream legacy(bytes);
+    reject([&] { load(legacy); }, "invalid or truncated");
+    f.code[0].imm = INT64_MAX;
+    reject([&] { verify(p); }, "bad Float32 literal");
+    f.code[0].imm = 0;
+    f.code[2].op = Op::AddF;
+    reject([&] { verify(p); }, "expected Float");
+    CvContext ctx;
+    auto arg = cv_float(0.1);
+    auto value = cv_builtin(&ctx, CV_ToFloat32, &arg);
+    require(value.tag == CV_FLOAT32 && value.f32 == 0.1f && display(ctx, value) == "0.1",
+            "binary32 callback type or formatting");
+    require(std::signbit(cv_narrow(-0.0)) && std::isnan(cv_narrow(NAN)) &&
+                cv_narrow(0x1.fffffe8p127) == FLT_MAX && std::isinf(cv_narrow(0x1.ffffffp127)) &&
+                cv_narrow(-0x1.ffffffp127) == -INFINITY,
+            "narrowing boundaries");
+    reject([&] { cv_fdiv32(value, cv_float32(-0.0f)); }, "division by zero");
+    CvFunction fn{"host", 1, 1};
+    ctx.module.functions = &fn;
+    cv_enter(&ctx, 0, &value);
+    ctx.collect();
+    cv_leave(&ctx, cv_void());
+    require(ctx.heap.empty(), "scalar mistaken for a GC root");
 }
 void host() {
     auto p = sample();
@@ -317,6 +358,8 @@ int main(int argc, char** argv) {
         std::string name = argv[1];
         if (name == "codec")
             codec();
+        else if (name == "float32")
+            singlePrecision();
         else if (name == "host")
             host();
         else if (name == "platform")

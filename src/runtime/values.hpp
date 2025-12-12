@@ -2,8 +2,11 @@
 #include "rook/runtime.hpp"
 
 namespace rook::detail {
+inline bool managed(CvTag tag) {
+    return tag == CV_STRING || tag == CV_ARRAY || tag == CV_OBJECT;
+}
 inline HeapObject& object(CvValue v) {
-    if (v.tag < CV_STRING || !v.obj) [[unlikely]]
+    if (!managed(v.tag) || !v.obj) [[unlikely]]
         throw std::runtime_error("expected heap object");
     return *static_cast<HeapObject*>(v.obj);
 }

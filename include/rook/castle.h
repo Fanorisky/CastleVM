@@ -1,5 +1,7 @@
 #ifndef ROOK_CASTLE_H
 #define ROOK_CASTLE_H
+#include <float.h>
+#include <math.h>
 #include <stddef.h>
 #include <stdint.h>
 #ifdef __cplusplus
@@ -7,11 +9,21 @@ extern "C" {
 #endif
 
 typedef struct CvContext CvContext;
-typedef enum { CV_VOID, CV_INT, CV_FLOAT, CV_BOOL, CV_STRING, CV_ARRAY, CV_OBJECT } CvTag;
+typedef enum {
+    CV_VOID,
+    CV_INT,
+    CV_FLOAT,
+    CV_BOOL,
+    CV_STRING,
+    CV_ARRAY,
+    CV_OBJECT,
+    CV_FLOAT32
+} CvTag;
 typedef struct CvValue {
     union {
         int64_t i;
         double f;
+        float f32;
         void* obj;
     };
     CvTag tag;
@@ -33,6 +45,18 @@ static inline CvValue cv_float(double f) {
     v.tag = CV_FLOAT;
     v.f = f;
     return v;
+}
+static inline CvValue cv_float32(float f) {
+    CvValue v;
+    v.tag = CV_FLOAT32;
+    v.f32 = f;
+    return v;
+}
+/* Avoid an out-of-range cast at the binary32 overflow midpoint. */
+static inline float cv_narrow(double f) {
+    if (f > FLT_MAX) return f < 0x1.ffffffp127 ? FLT_MAX : INFINITY;
+    if (f < -FLT_MAX) return f > -0x1.ffffffp127 ? -FLT_MAX : -INFINITY;
+    return (float)f;
 }
 static inline CvValue cv_bool(int b) {
     CvValue v;
@@ -104,6 +128,7 @@ CvValue cv_equal(CvValue, CvValue);
 CvValue cv_div(CvValue, CvValue);
 CvValue cv_mod(CvValue, CvValue);
 CvValue cv_fdiv(CvValue, CvValue);
+CvValue cv_fdiv32(CvValue, CvValue);
 CvValue cv_builtin(CvContext*, int, const CvValue*);
 CvValue cv_external(CvContext*, const char*, CvTag, const CvValue*, int);
 /* Test headroom before a native call sequence elides logical frames. */
