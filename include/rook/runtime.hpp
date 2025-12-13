@@ -5,6 +5,7 @@
 #include <chrono>
 #include <map>
 #include <memory>
+#include <string_view>
 #include <unordered_map>
 
 namespace rook {
@@ -17,6 +18,8 @@ struct Options {
     uint64_t limit = 0, frames = 0;
     size_t stringBudget = 0; // Total allocated string bytes, zero disables the limit.
     fs::path screenshot, input, assets;
+    std::string renderer = "auto";
+    bool renderStats = false;
 };
 fs::path defaultAssets(const fs::path& binary);
 void parseOptions(Options&, const std::vector<std::string>& args);
@@ -49,6 +52,9 @@ struct Binding {
 struct Platform {
     virtual ~Platform() = default;
     virtual CvValue call(CvBuiltin op, const CvValue* args) = 0;
+    // An initialized platform can provide named extensions to bytecode.
+    // Explicit bindings registered by the host always take precedence.
+    virtual CvNative resolve(std::string_view) { return nullptr; }
     virtual void finish() = 0;
 };
 std::unique_ptr<Platform> makePlatform(const Options& opts);
