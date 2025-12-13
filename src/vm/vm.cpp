@@ -200,14 +200,13 @@ template <bool observed> CvValue VM::call(int id, const CvValue* args) {
             ctx.tick(ins.loc);
             if (debugger) debugger->visit(p, ctx, ins.loc);
         } else {
-            // Keep exact instruction totals. Only publish a location when
-            // an instruction can throw, call the host or enter another frame.
             ++ctx.ticks;
-            if (ins.op >= Op::Call || ins.op == Op::String || ins.op == Op::DivI ||
-                ins.op == Op::ModI || ins.op == Op::DivF || ins.op == Op::Concat ||
-                ins.op == Op::Equal)
-                ctx.stack.back().loc = ins.loc;
         }
+        // Publish only where an operation can fail, enter the host or nest a call.
+        // The ordinary arithmetic and branch paths need no second opcode test.
+        auto publish = [&] {
+            if constexpr (!observed) ctx.stack.back().loc = ins.loc;
+        };
         int a = ins.a, b = ins.b, c = ins.c;
         auto k = ins.imm;
         // A nested call may reload and release the caller's old instructions.
@@ -226,6 +225,7 @@ template <bool observed> CvValue VM::call(int id, const CvValue* args) {
             r[a] = cv_bool(int(k));
             break;
         case Op::String:
+            publish();
             r[a] = cv_string(&ctx, p.strings[k].c_str());
             break;
         case Op::Move:
@@ -247,9 +247,11 @@ template <bool observed> CvValue VM::call(int id, const CvValue* args) {
             r[a] = cv_mul(r[b], r[c]);
             break;
         case Op::DivI:
+            publish();
             r[a] = detail::divide(r[b], r[c]);
             break;
         case Op::ModI:
+            publish();
             r[a] = detail::remainder(r[b], r[c]);
             break;
         case Op::NegI:
@@ -274,9 +276,11 @@ template <bool observed> CvValue VM::call(int id, const CvValue* args) {
             r[a] = cv_float32(r[b].f32 * r[c].f32);
             break;
         case Op::DivF:
+            publish();
             r[a] = cv_fdiv(r[b], r[c]);
             break;
         case Op::DivF32:
+            publish();
             r[a] = cv_fdiv32(r[b], r[c]);
             break;
         case Op::NegF:
@@ -286,9 +290,11 @@ template <bool observed> CvValue VM::call(int id, const CvValue* args) {
             r[a] = cv_float32(-r[b].f32);
             break;
         case Op::Concat:
+            publish();
             r[a] = cv_concat(&ctx, r[b], r[c]);
             break;
         case Op::Equal:
+            publish();
             r[a] = cv_equal(r[b], r[c]);
             break;
         case Op::LessI:
@@ -321,30 +327,39 @@ template <bool observed> CvValue VM::call(int id, const CvValue* args) {
         case Op::Return:
             return cv_leave(&ctx, a < 0 ? cv_void() : r[a]);
         case Op::Get:
+            publish();
             r[a] = detail::item(r[b], k);
             break;
         case Op::Set:
+            publish();
             detail::item(r[a], k) = r[b];
             break;
         case Op::Load:
+            publish();
             r[a] = detail::item(r[b], r[c].i);
             break;
         case Op::Store:
+            publish();
             detail::item(r[a], r[b].i) = r[c];
             break;
         case Op::Length:
+            publish();
             r[a] = detail::length(r[b]);
             break;
         case Op::Push:
+            publish();
             cv_push(r[a], r[b]);
             break;
         case Op::Pop:
+            publish();
             r[a] = cv_pop(r[b]);
             break;
         case Op::Remove:
+            publish();
             cv_remove(r[a], r[b].i);
             break;
         case Op::Clear:
+            publish();
             cv_clear(r[a]);
             break;
         case Op::Call:
@@ -355,6 +370,7 @@ template <bool observed> CvValue VM::call(int id, const CvValue* args) {
         case Op::New:
         case Op::Extend:
         case Op::Array: {
+            publish();
             const int n = int(ins.args.size());
             auto* data = local;
             if (ins.args.size() > std::size(local)) {
