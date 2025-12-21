@@ -41,6 +41,37 @@ struct Frame {
     LocalBuffer buffer{};
     std::vector<LocalBuffer> moreBuffers{};
 };
+// Keep two blocks per size so a nested call can use the same register
+// count as its caller without displacing it. Round larger blocks up to
+// bound the cache to 5,312 slots per context.
+struct RegisterCache {
+    static constexpr size_t exact = 32, step = 16, limit = 256;
+    static constexpr size_t index(size_t count) {
+        return count <= exact ? count : exact + (count - exact + step - 1) / step;
+    }
+    using Block = std::unique_ptr<CvValue[]>;
+    struct Pair {
+        Block first, second;
+    };
+    std::array<Pair, exact + (limit - exact) / step + 1> blocks{};
+    Block take(size_t count) {
+        if (count <= limit) {
+            auto& pair = blocks[index(count)];
+            if (pair.first) return std::move(pair.first);
+            if (pair.second) return std::move(pair.second);
+            if (count > exact) count = exact + (index(count) - exact) * step;
+        }
+        return std::make_unique_for_overwrite<CvValue[]>(count);
+    }
+    void put(size_t count, Block& block) {
+        if (count > limit) return;
+        auto& pair = blocks[index(count)];
+        if (!pair.first)
+            pair.first = std::move(block);
+        else if (!pair.second)
+            pair.second = std::move(block);
+    }
+};
 struct Stats {
     uint64_t calls = 0, instructions = 0;
     double seconds = 0;
@@ -73,9 +104,8 @@ struct CvContext {
     CvModule module{};
     rook::Options options;
     std::vector<rook::Frame> stack;
-    // At most one inactive block per register count. Only active frames are
-    // GC roots, and every reused slot is initialized on entry.
-    std::array<std::unique_ptr<CvValue[]>, 129> registerCache{};
+    // Only active frames are GC roots. Entry initializes every live slot.
+    rook::RegisterCache registerCache;
     std::vector<CvValue> scratch;
     std::vector<std::unique_ptr<rook::HeapObject>> heap;
     // Reclaimed storage never participates in tracing or heapSize().

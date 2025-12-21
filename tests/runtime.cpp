@@ -183,8 +183,9 @@ void platform() {
     reject([&] { cv_external(&context, "readFrame", CV_INT, nullptr, 1); }, "frame arguments");
     require(!context.inNative, "native scope restored after an exception");
     std::string longName = "exampleHostExtensionWithALongName";
-    cv_bind(&context, longName.c_str(),
-            [](CvContext*, const CvValue*, int, void*) { return cv_int(24); }, nullptr);
+    cv_bind(
+        &context, longName.c_str(),
+        [](CvContext*, const CvValue*, int, void*) { return cv_int(24); }, nullptr);
     std::string_view lookup(longName);
     require(context.bindings.contains(lookup), "borrowed name lookup");
     longName.clear();
@@ -288,6 +289,12 @@ void frames() {
     ctx.collect();
     cv_leave(&ctx, cv_void());
     cv_leave(&ctx, cv_void());
+    auto* first = cv_enter(&ctx, 1, nullptr);
+    auto* second = cv_enter(&ctx, 1, nullptr);
+    require(first == nested && second == outer && second[3].tag == CV_VOID,
+            "nested register blocks not reused or initialized");
+    cv_leave(&ctx, cv_void());
+    cv_leave(&ctx, cv_void());
     auto* large = cv_enter(&ctx, 2, nullptr);
     require(large[2047].tag == CV_VOID, "large frame not initialized");
     cv_leave(&ctx, cv_void());
@@ -298,6 +305,19 @@ void frames() {
         cv_leave(&ctx, cv_void());
     ctx.collect();
     require(ctx.slots == 0 && ctx.heap.empty(), "dirty stack after recursion");
+    for (int count = 33; count <= 256; count += 16) {
+        fns[2].registers = count;
+        auto* small = cv_enter(&ctx, 2, nullptr);
+        small[0] = cv_string(&ctx, "past lifetime");
+        cv_leave(&ctx, cv_void());
+        ctx.collect();
+        fns[2].registers = count + 15;
+        auto* full = cv_enter(&ctx, 2, nullptr);
+        require(full == small && full[0].tag == CV_VOID && full[count + 14].tag == CV_VOID &&
+                    ctx.heap.empty() && ctx.slots == size_t(count + 15),
+                "rounded register block size, roots or live slot count");
+        cv_leave(&ctx, cv_void());
+    }
     auto p = sample();
     p.externals.push_back({"total", "Int", 12, std::vector<Slot>(12, {"Int", "arg"}), {}, {}});
     p.functions[0].code[2] = {Op::External, {}, 0, -1, -1, 0, {0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1}};
