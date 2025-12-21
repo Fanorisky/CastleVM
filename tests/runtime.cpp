@@ -182,6 +182,14 @@ void platform() {
     reject([&] { cv_external(&context, "readFrame", CV_FLOAT, nullptr, 0); }, "bad native return");
     reject([&] { cv_external(&context, "readFrame", CV_INT, nullptr, 1); }, "frame arguments");
     require(!context.inNative, "native scope restored after an exception");
+    std::string longName = "exampleHostExtensionWithALongName";
+    cv_bind(&context, longName.c_str(),
+            [](CvContext*, const CvValue*, int, void*) { return cv_int(24); }, nullptr);
+    std::string_view lookup(longName);
+    require(context.bindings.contains(lookup), "borrowed name lookup");
+    longName.clear();
+    require(cv_external(&context, "exampleHostExtensionWithALongName", CV_INT, nullptr, 0).i == 24,
+            "binding owns the registered name");
     opts.platformFactory = [](const Options&) -> std::unique_ptr<Platform> { return nullptr; };
     reject([&] { VM(p, opts).run(); }, "platform factory returned null");
 }

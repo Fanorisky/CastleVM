@@ -49,6 +49,14 @@ struct Binding {
     CvNative callback;
     void* data;
 };
+// Calls supply a borrowed C string. Keep owning keys on registration, but
+// look up even long extension names without allocating a temporary string.
+struct BindingHash {
+    using is_transparent = void;
+    size_t operator()(std::string_view name) const noexcept {
+        return std::hash<std::string_view>{}(name);
+    }
+};
 struct Platform {
     virtual ~Platform() = default;
     virtual CvValue call(CvBuiltin op, const CvValue* args) = 0;
@@ -75,7 +83,7 @@ struct CvContext {
     size_t spareCount = 0;
     std::vector<rook::HeapObject*> markWork;
     std::map<int, rook::Stats> stats;
-    std::unordered_map<std::string, rook::Binding> bindings;
+    std::unordered_map<std::string, rook::Binding, rook::BindingHash, std::equal_to<>> bindings;
     std::unique_ptr<rook::Platform> platform;
     uint64_t ticks = 0, rng = 1;
     size_t threshold = 256, slots = 0;
