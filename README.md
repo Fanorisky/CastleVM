@@ -25,7 +25,7 @@ The last command prints `Hello from CastleVM!`. To execute the same file inside 
 | `castlevm --version` | Show the runtime version and highest supported RBC version |
 | `castlevm program.rbc` | Execute the entry function |
 | `castlevm program.rbc --debug` | Stop before the first source line |
-| `castlevm program.rbc --profile` | Print function counts and inclusive timings to stderr |
+| `castlevm program.rbc --profile` | Print function counts, inclusive timings, and GC event details to stderr |
 | `castlevm program.rbc --limit 1000000` | Stop after a million VM instructions |
 
 The loader accepts RBC 1 through 4. The writer emits RBC 4. A successful run returns the integer result of `main`, or zero for a `Void` entry point. Use trusted programs and bindings. A verified program can still consume memory and call native code.
@@ -66,3 +66,9 @@ ctest --test-dir build-asan --output-on-failure
 ```
 
 Create source and Linux SDK archives with `tools/package.sh build dist` from a Release build. Verify them with `sha256sum -c` from the output directory using the generated checksum file.
+
+## License and security
+
+CastleVM is licensed under the [MIT license](LICENSE).
+
+See [SECURITY.md](SECURITY.md) for vulnerability reporting guidance.

@@ -114,6 +114,10 @@ CvValue CvContext::allocate(CvTag tag) {
     return v;
 }
 void CvContext::collect() {
+    const bool measure = options.profile;
+    const auto started = measure ? std::chrono::steady_clock::now()
+                                 : std::chrono::steady_clock::time_point{};
+    const size_t before = measure ? heap.size() : 0;
     auto& work = markWork;
     work.clear();
     auto mark = [&](CvValue v) {
@@ -150,6 +154,13 @@ void CvContext::collect() {
     for (auto& ptr : heap)
         ptr->marked = false;
     threshold = std::max(size_t(256), heap.size() * 2);
+    if (measure) {
+        const double pauseMs =
+            std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started)
+                .count();
+        std::cerr << "Castle GC event: heap_before=" << before << " heap_after=" << heap.size()
+                  << " reclaimed=" << before - heap.size() << " pause_ms=" << pauseMs << '\n';
+    }
 }
 std::string CvContext::trace() const {
     std::ostringstream out;
@@ -167,6 +178,7 @@ void CvContext::finish() {
         throw std::runtime_error("no window to capture");
     if (!options.profile) return;
     std::cerr << "Castle profile: " << ticks << " instructions\n";
+    std::cerr << "Castle GC end: heap_live=" << heap.size() << '\n';
     std::cerr << "calls\tinstructions\tinclusive ms\tfunction\n";
     for (auto& [id, s] : stats)
         std::cerr << s.calls << "\t" << s.instructions << "\t" << s.seconds * 1000 << "\t"

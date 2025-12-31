@@ -11,13 +11,13 @@ trap 'rm -rf "$tmp"' EXIT
 mkdir -p "$dest"
 cmake --install "$build" --prefix "$tmp/$sdk" --strip
 mkdir "$tmp/$name"
-files=(.clang-format .editorconfig .gitignore .github CMakeLists.txt README.md CHANGELOG.md cmake docs examples include src tests tools)
+files=(.clang-format .editorconfig .gitignore .github CMakeLists.txt README.md CHANGELOG.md LICENSE SECURITY.md cmake docs examples include src tests tools)
 if [[ -e .git ]] && command -v git >/dev/null; then
-    git ls-files -z -- "${files[@]}" | tar -cf - --no-recursion --null -T - | tar -C "$tmp/$name" -xf -
+    git ls-files --cached --others --exclude-standard -z -- "${files[@]}" | tar -cf - --no-recursion --null -T - | tar -C "$tmp/$name" -xf -
 else
     tar --exclude=out --exclude='*.rbc' -cf - "${files[@]}" | tar -C "$tmp/$name" -xf -
 fi
-cp -R "$tmp/$name"/{examples,docs,src,tests,CHANGELOG.md} "$tmp/$sdk/"
+cp -R "$tmp/$name"/{examples,docs,src,tests,CHANGELOG.md,LICENSE,SECURITY.md} "$tmp/$sdk/"
 cp README.md "$tmp/$sdk/BUILD.md"
 cat > "$tmp/$sdk/README.md" <<'DOC'
 # CastleVM for Linux

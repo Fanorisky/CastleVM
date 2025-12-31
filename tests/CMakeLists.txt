@@ -11,12 +11,23 @@ set_tests_properties(version PROPERTIES PASS_REGULAR_EXPRESSION "CastleVM ${PROJ
 add_test(NAME profile COMMAND castlevm "${sample}" --profile)
 set_tests_properties(profile PROPERTIES FIXTURES_REQUIRED bytecode
     PASS_REGULAR_EXPRESSION "Castle profile: 3 instructions")
+add_executable(profile_assemble profile_assemble.cpp)
+target_link_libraries(profile_assemble PRIVATE CastleVM::castle)
+set(gc_sample "${CMAKE_CURRENT_BINARY_DIR}/gcprofile.rbc")
+add_test(NAME profile_gc_assemble COMMAND profile_assemble "${gc_sample}")
+set_tests_properties(profile_gc_assemble PROPERTIES FIXTURES_SETUP gc_profile)
+add_test(NAME profile_gc_cli COMMAND castlevm "${gc_sample}" --profile)
+set_tests_properties(profile_gc_cli PROPERTIES FIXTURES_REQUIRED gc_profile
+    PASS_REGULAR_EXPRESSION "Castle GC event: heap_before=256 heap_after=1 reclaimed=255 pause_ms=[0-9][0-9.]*")
+add_test(NAME profile_gc_quiet COMMAND castlevm "${gc_sample}")
+set_tests_properties(profile_gc_quiet PROPERTIES FIXTURES_REQUIRED gc_profile
+    FAIL_REGULAR_EXPRESSION "Castle GC event")
 add_test(NAME cli_limit COMMAND castlevm "${sample}" --limit 2)
 set_tests_properties(cli_limit PROPERTIES FIXTURES_REQUIRED bytecode WILL_FAIL TRUE)
 
 add_executable(castle_tests runtime.cpp)
 target_link_libraries(castle_tests PRIVATE CastleVM::castle)
-foreach(test codec float32 host platform reload copy heap buffers frames)
+foreach(test codec versions float32 host platform reload copy heap buffers frames gcprofile)
     add_test(NAME runtime_${test} COMMAND castle_tests ${test})
 endforeach()
 
