@@ -17,7 +17,8 @@ typedef enum {
     CV_STRING,
     CV_ARRAY,
     CV_OBJECT,
-    CV_FLOAT32
+    CV_FLOAT32,
+    CV_BYTES
 } CvTag;
 typedef struct CvValue {
     union {
@@ -101,6 +102,9 @@ typedef CvValue (*CvCode)(CvContext*, const CvValue*);
 
 CvValue cv_string(CvContext*, const char*);
 const char* cv_chars(CvValue);
+CvValue cv_bytes(CvContext*, size_t, const uint8_t*);
+const uint8_t* cv_bytes_data(CvValue);
+size_t cv_bytes_size(CvValue);
 CvValue cv_array(CvContext*, int, const CvValue*);
 CvValue cv_new(CvContext*, int, int, const CvValue*);
 CvValue cv_extend(CvValue parent, int base, int derived, int count, const CvValue* fields);

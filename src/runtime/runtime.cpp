@@ -36,6 +36,7 @@ CvTag tagFor(const std::string& type) {
     if (type == "Float32") return CV_FLOAT32;
     if (type == "Bool") return CV_BOOL;
     if (type == "String") return CV_STRING;
+    if (type == "Bytes") return CV_BYTES;
     return arrayType(type) ? CV_ARRAY : CV_OBJECT;
 }
 std::string display(const CvContext& ctx, CvValue v) {
@@ -53,6 +54,8 @@ std::string display(const CvContext& ctx, CvValue v) {
         return v.i ? "true" : "false";
     case CV_STRING:
         return object(v).text;
+    case CV_BYTES:
+        return "<bytes=" + std::to_string(object(v).bytes.size()) + ">";
     case CV_ARRAY:
         return "[length=" + std::to_string(object(v).values.size()) + "]";
     case CV_OBJECT:
@@ -154,9 +157,10 @@ void CvContext::collect() {
         // Keep small backing stores for subsequent values, with no outgoing
         // references, class metadata, string contents or oversized capacity.
         if (spareCount < spareObjects.size() && ptr->values.capacity() <= 16 &&
-            ptr->text.capacity() <= 64) {
+            ptr->text.capacity() <= 64 && ptr->bytes.capacity() <= 64) {
             ptr->values.clear();
             ptr->text.clear();
+            ptr->bytes.clear();
             ptr->cls = -1;
             spareObjects[spareCount++] = std::move(ptr);
         }
@@ -229,6 +233,21 @@ CvValue cv_leave(CvContext* ctx, CvValue value) {
 }
 CvValue cv_string(CvContext* c, const char* s) {
     return stringValue(c, s);
+}
+CvValue cv_bytes(CvContext* c, size_t size, const uint8_t* data) {
+    if (size && !data) throw std::runtime_error("missing byte data");
+    auto value = c->allocate(CV_BYTES);
+    if (size) detail::object(value).bytes.assign(data, data + size);
+    return value;
+}
+const uint8_t* cv_bytes_data(CvValue value) {
+    if (value.tag != CV_BYTES) throw std::runtime_error("expected Bytes");
+    const auto& bytes = detail::object(value).bytes;
+    return bytes.data();
+}
+size_t cv_bytes_size(CvValue value) {
+    if (value.tag != CV_BYTES) throw std::runtime_error("expected Bytes");
+    return detail::object(value).bytes.size();
 }
 const char* cv_chars(CvValue v) {
     return object(v).text.c_str();
@@ -335,6 +354,8 @@ CvValue cv_equal(CvValue a, CvValue b) {
         return cv_bool(a.f32 == b.f32);
     case CV_STRING:
         return cv_bool(object(a).text == object(b).text);
+    case CV_BYTES:
+        return cv_bool(object(a).bytes == object(b).bytes);
     case CV_ARRAY:
     case CV_OBJECT:
         return cv_bool(a.obj == b.obj);
@@ -434,7 +455,7 @@ CvValue cv_builtin(CvContext* c, int op, const CvValue* a) {
     case CV_HeapSize:
         return cv_int(c->heap.size());
     default:
-        if (op >= CV_StdArgs && op <= CV_StdJsonJoin)
+        if (op >= CV_StdArgs && op <= CV_StdBytesFromRawString)
             return detail::applicationBuiltin(c, CvBuiltin(op), a);
         if (!c->platform) {
             auto factory = c->options.platformFactory;

@@ -31,7 +31,8 @@ struct Verifier {
             name.remove_suffix(1);
         }
         check(name == "Int" || name == "Bool" || name == "String" || name == "Float" ||
-                  (name == "Float32" && p.inputVersion >= 4) || p.classId(std::string(name)) >= 0,
+                  (name == "Float32" && p.inputVersion >= 4) ||
+                  (name == "Bytes" && p.inputVersion >= 6) || p.classId(std::string(name)) >= 0,
               "invalid type");
     }
     void header(const Function& f, bool external) const {
@@ -55,7 +56,8 @@ struct Verifier {
         for (auto& cls : p.classes) {
             auto& name = cls.name;
             check(!name.empty() && name != "Void" && name != "Int" && name != "Float" &&
-                      name != "Float32" && name != "String" && name != "Bool" && name != "*" &&
+                      name != "Float32" && name != "Bytes" && name != "String" &&
+                      name != "Bool" && name != "*" &&
                       !arrayType(name) && seen.insert(name).second,
                   "invalid class name");
             if (cls.abstract)
@@ -347,7 +349,7 @@ struct Verifier {
             break;
         case Op::Length: {
             auto& t = read(i.b);
-            check(t == "String" || arrayType(t), "invalid length");
+            check(t == "String" || t == "Bytes" || arrayType(t), "invalid length");
             write("Int");
             break;
         }

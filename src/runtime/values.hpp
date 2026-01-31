@@ -5,7 +5,7 @@ namespace rook::detail {
 CvValue stringValue(CvContext*, std::string);
 CvValue applicationBuiltin(CvContext*, CvBuiltin, const CvValue*);
 inline bool managed(CvTag tag) {
-    return tag == CV_STRING || tag == CV_ARRAY || tag == CV_OBJECT;
+    return tag == CV_STRING || tag == CV_ARRAY || tag == CV_OBJECT || tag == CV_BYTES;
 }
 inline HeapObject& object(CvValue v) {
     if (!managed(v.tag) || !v.obj) [[unlikely]]
@@ -23,7 +23,8 @@ inline CvValue& item(CvValue container, int64_t index) {
 }
 inline CvValue length(CvValue v) {
     const auto& o = object(v);
-    return cv_int(v.tag == CV_STRING ? o.text.size() : o.values.size());
+    return cv_int(v.tag == CV_STRING ? o.text.size()
+                                     : v.tag == CV_BYTES ? o.bytes.size() : o.values.size());
 }
 inline CvValue divide(CvValue a, CvValue b) {
     if (!b.i) [[unlikely]]
