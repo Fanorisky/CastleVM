@@ -14,7 +14,10 @@ namespace {
 using namespace std::string_literals;
 using detail::bounds;
 using detail::object;
-CvValue stringValue(CvContext* ctx, std::string text) {
+using detail::stringValue;
+} // namespace
+
+CvValue rook::detail::stringValue(CvContext* ctx, std::string text) {
     if (ctx->options.stringBudget) {
         if (text.size() > ctx->options.stringBudget - ctx->stringBytes)
             throw std::runtime_error("string allocation budget exceeded");
@@ -24,7 +27,7 @@ CvValue stringValue(CvContext* ctx, std::string text) {
     object(v).text = std::move(text);
     return v;
 }
-} // namespace
+
 namespace rook {
 CvTag tagFor(const std::string& type) {
     if (type == "Void") return CV_VOID;
@@ -64,9 +67,13 @@ fs::path defaultAssets(const fs::path& binary) {
         return dir.parent_path() / "assets";
     return dir / "assets";
 }
-void parseOptions(Options& o, const std::vector<std::string>& args) {
+void parseOptions(Options& o, const std::vector<std::string>& args, bool allowDebug) {
     for (size_t i = 0; i < args.size(); ++i) {
         auto& flag = args[i];
+        if (flag == "--") {
+            o.applicationArgs.assign(args.begin() + i + 1, args.end());
+            break;
+        }
         auto arg = [&]() -> const std::string& {
             if (++i >= args.size()) throw std::runtime_error("missing value for " + flag);
             return args[i];
@@ -82,6 +89,8 @@ void parseOptions(Options& o, const std::vector<std::string>& args) {
         };
         if (flag == "--headless")
             o.headless = true;
+        else if (allowDebug && flag == "--debug")
+            o.debug = true;
         else if (flag == "--profile")
             o.profile = true;
         else if (flag == "--renderer")
@@ -102,6 +111,9 @@ void parseOptions(Options& o, const std::vector<std::string>& args) {
             throw std::runtime_error("unknown option: " + flag);
     }
     if (o.headless && !o.frames) o.frames = 1;
+}
+void parseOptions(Options& o, const std::vector<std::string>& args) {
+    parseOptions(o, args, false);
 }
 } // namespace rook
 CvValue CvContext::allocate(CvTag tag) {
@@ -422,6 +434,8 @@ CvValue cv_builtin(CvContext* c, int op, const CvValue* a) {
     case CV_HeapSize:
         return cv_int(c->heap.size());
     default:
+        if (op >= CV_StdArgs && op <= CV_StdJsonJoin)
+            return detail::applicationBuiltin(c, CvBuiltin(op), a);
         if (!c->platform) {
             auto factory = c->options.platformFactory;
             c->platform = factory ? factory(c->options) : makePlatform(c->options);
