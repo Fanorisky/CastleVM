@@ -7,7 +7,7 @@ add_test(NAME embed_c COMMAND castle_host "${sample}")
 set_tests_properties(execute embed_c PROPERTIES
     FIXTURES_REQUIRED bytecode PASS_REGULAR_EXPRESSION "Hello from CastleVM!")
 add_test(NAME version COMMAND castlevm --version)
-set_tests_properties(version PROPERTIES PASS_REGULAR_EXPRESSION "CastleVM ${PROJECT_VERSION} / RBC 6")
+set_tests_properties(version PROPERTIES PASS_REGULAR_EXPRESSION "CastleVM ${PROJECT_VERSION} / RBC 7")
 add_test(NAME profile COMMAND castlevm "${sample}" --profile)
 set_tests_properties(profile PROPERTIES FIXTURES_REQUIRED bytecode
     PASS_REGULAR_EXPRESSION "Castle profile: 3 instructions")

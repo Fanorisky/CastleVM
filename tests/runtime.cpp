@@ -112,7 +112,7 @@ void rbcVersions() {
     std::istringstream v1(v1Bytes);
     auto oldBase = load(v1);
     require(oldBase.inputVersion == 1 && VM(oldBase).run() == 42, "RBC 1 base fixture");
-    require(encode(oldBase) == baseBytes, "RBC 1 did not canonicalize to RBC 6");
+    require(encode(oldBase) == baseBytes, "RBC 1 did not canonicalize to RBC 7");
 
     Program dispatch;
     dispatch.entry = 0;
@@ -146,7 +146,7 @@ void rbcVersions() {
     auto oldDispatch = load(v2);
     require(oldDispatch.inputVersion == 2 && VM(oldDispatch).run() == 42,
             "RBC 2 interface/dispatch fixture");
-    require(encode(oldDispatch) == dispatchBytes, "RBC 2 did not canonicalize to RBC 6");
+    require(encode(oldDispatch) == dispatchBytes, "RBC 2 did not canonicalize to RBC 7");
     auto invalidV1Dispatch = versioned(dispatchBytes, 1);
     reject([&] {
         std::istringstream in(invalidV1Dispatch);
@@ -190,7 +190,7 @@ void rbcVersions() {
     auto oldExtend = load(v3);
     require(oldExtend.inputVersion == 3 && VM(oldExtend).run() == 42,
             "RBC 3 Extend fixture");
-    require(encode(oldExtend) == extendBytes, "RBC 3 did not canonicalize to RBC 6");
+    require(encode(oldExtend) == extendBytes, "RBC 3 did not canonicalize to RBC 7");
     auto invalidV2Extend = versioned(extendBytes, 2);
     reject([&] {
         std::istringstream in(invalidV2Extend);
@@ -233,7 +233,7 @@ void singlePrecision() {
     auto currentProgram = load(current);
     require(currentProgram.inputVersion == 4 && VM(currentProgram).run() == 0,
             "RBC 4 binary32 builtin fixture");
-    require(encode(currentProgram) == narrowBytes, "RBC 4 did not canonicalize to RBC 6");
+    require(encode(currentProgram) == narrowBytes, "RBC 4 did not canonicalize to RBC 7");
     auto narrowV3 = versioned(narrowBytes, 3);
     reject([&] {
         std::istringstream old(narrowV3);
@@ -691,11 +691,26 @@ void stdlib() {
                 display(ctx, cv_get(processResult, 1)).find("cannot launch") == 0,
             "missing process executable should be a launch error");
 
+    executable = cv_string(&ctx, "/usr/bin/sleep");
+    auto delay = cv_string(&ctx, "0.02");
+    std::array<CvValue, 1> delayArgs{delay};
+    runArgs = {executable, cv_array(&ctx, 1, delayArgs.data())};
+    auto started = cv_builtin(&ctx, CV_StdProcessStart, runArgs.data());
+    require(display(ctx, cv_get(started, 0)) == "ok", "asynchronous process launch failed");
+    auto handle = cv_get(started, 1);
+    std::array<CvValue, 1> pollArgs{handle};
+    auto polled = cv_builtin(&ctx, CV_StdProcessPoll, pollArgs.data());
+    require(display(ctx, cv_get(polled, 0)) == "pending", "process poll did not yield pending");
+    for (int i = 0; i < 100 && display(ctx, cv_get(polled, 0)) == "pending"; ++i)
+        polled = cv_builtin(&ctx, CV_StdProcessPoll, pollArgs.data());
+    require(display(ctx, cv_get(polled, 0)) == "done" && display(ctx, cv_get(polled, 1)) == "0",
+            "asynchronous process did not complete successfully");
+
     auto p = sample();
     p.functions[0].code[0] = {Op::Builtin, {}, 0, -1, -1, CV_StdUnixMillis, {}};
     const auto encoded = encode(p);
     std::istringstream current(encoded);
-    require(load(current).inputVersion == 6, "new builtin did not encode as RBC 6");
+    require(load(current).inputVersion == 7, "new builtin did not encode as RBC 7");
     Program byteProgram;
     byteProgram.entry = 0;
     byteProgram.files = {"bytes.rook"};
@@ -708,13 +723,33 @@ void stdlib() {
                                      {}});
     std::stringstream byteStream;
     save(byteProgram, byteStream);
-    require(load(byteStream).inputVersion == 6, "RBC 6 Bytes type verification");
+    require(load(byteStream).inputVersion == 7, "RBC 7 Bytes type verification");
     auto oldBytes = encode(byteProgram);
     oldBytes[4] = 5;
     reject([&] {
         std::istringstream stream(oldBytes);
         load(stream);
     }, "invalid");
+
+    Program asyncBuiltin;
+    asyncBuiltin.entry = 0;
+    asyncBuiltin.files = {"process.rook"};
+    asyncBuiltin.functions.push_back({"main", "Int", 0,
+                                      {{"String", "executable"}, {"[String]", "args"},
+                                       {"[String]", "result"}, {"Int", "code"}},
+                                      {{Op::String, {}, 0, -1, -1, 0, {}},
+                                       {Op::Array, {}, 1, -1, -1, 0, {}},
+                                       {Op::Builtin, {}, 2, -1, -1, CV_StdProcessStart, {0, 1}},
+                                       {Op::Int, {}, 3, -1, -1, 0, {}},
+                                       {Op::Return, {}, 3, -1, -1, 0, {}}},
+                                      {}});
+    asyncBuiltin.strings = {"/usr/bin/true"};
+    auto oldAsync = encode(asyncBuiltin);
+    oldAsync[4] = 6;
+    reject([&] {
+        std::istringstream stream(oldAsync);
+        load(stream);
+    }, "asynchronous process builtins require RBC 7");
 }
 } // namespace
 int main(int argc, char** argv) {
