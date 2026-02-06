@@ -27,7 +27,7 @@ set_tests_properties(cli_limit PROPERTIES FIXTURES_REQUIRED bytecode WILL_FAIL T
 
 add_executable(castle_tests runtime.cpp)
 target_link_libraries(castle_tests PRIVATE CastleVM::castle)
-foreach(test codec versions float32 host platform reload copy heap buffers frames gcprofile stdlib)
+foreach(test codec versions float32 host platform reload copy heap buffers frames gcprofile stdlib network)
     add_test(NAME runtime_${test} COMMAND castle_tests ${test})
 endforeach()
 
