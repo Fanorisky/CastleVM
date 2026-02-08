@@ -46,9 +46,5 @@ jobs:
         with:
           packages: gcc-g++ cmake ninja git python3 openssl ca-certificates curl
       - name: Compile and test on Windows with Cygwin
-        shell: bash --noprofile --norc -eo pipefail {0}
-        run: |
-          export PATH=/usr/bin:/bin
-          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
-          cmake --build build -j 3
-          ctest --test-dir build --output-on-failure -j 2
+        shell: pwsh
+        run: bash .github/windows.sh
