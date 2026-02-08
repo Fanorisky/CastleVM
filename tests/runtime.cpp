@@ -666,7 +666,7 @@ void stdlib() {
     require(cv_length(cv_builtin(&ctx, CV_StdDecodeUtf8, invalidUtf8.data())).i == 0,
             "invalid UTF-8 Bytes were accepted");
 
-    auto executable = cv_string(&ctx, "/usr/bin/printf");
+    auto executable = cv_string(&ctx, "printf");
     auto format = cv_string(&ctx, "%s");
     auto argument = cv_string(&ctx, "space and shell ; $(touch nope)");
     std::array<CvValue, 2> processArgs{format, argument};
@@ -691,7 +691,7 @@ void stdlib() {
                 display(ctx, cv_get(processResult, 1)).find("cannot launch") == 0,
             "missing process executable should be a launch error");
 
-    executable = cv_string(&ctx, "/usr/bin/sleep");
+    executable = cv_string(&ctx, "sleep");
     auto delay = cv_string(&ctx, "0.02");
     std::array<CvValue, 1> delayArgs{delay};
     runArgs = {executable, cv_array(&ctx, 1, delayArgs.data())};
