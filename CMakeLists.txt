@@ -13,6 +13,10 @@ if(CMAKE_SOURCE_DIR STREQUAL PROJECT_SOURCE_DIR)
 endif()
 
 set(CMAKE_CXX_EXTENSIONS OFF)
+if(CYGWIN)
+    # Strict C++ mode hides POSIX declarations in newlib.
+    add_compile_definitions(_GNU_SOURCE)
+endif()
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     add_compile_options(-Wall -Wextra -Wpedantic -ffp-contract=off)
 endif()
