@@ -111,3 +111,9 @@ separately and sums their wall times in milliseconds. The memory report
 counts managed allocations including reused slots, GC cycles, reclaimed
 objects, and total collection time. The existing per-function report includes
 the async source function in generated resume names.
+
+When a process start, process poll or HTTP operation returns an error,
+`--profile` prints the operation and call stack before delivering the
+ordinary error result. Async resume frames show the original function
+name and source position. These events omit argument values and message
+contents. Without profiling, handled failures do not write to stderr.

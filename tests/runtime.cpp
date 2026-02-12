@@ -803,7 +803,19 @@ void networking() {
     }
     require(sent && received && ctx.metrics.httpCompleted == 2, "HTTP did not complete");
     call(CV_StdHttpClose, {listener});
+    const char* files[] = {"score.rook"};
+    const CvFunction fns[] = {{"$frame5$task$submit.resume", 1, 1}};
+    ctx.module = {files, fns, nullptr};
+    auto receiver = cv_new(&ctx, 0, 0, nullptr);
+    cv_enter(&ctx, 0, &receiver);
+    cv_tick(&ctx, 0, 14, 9);
+    std::ostringstream log;
+    auto* previous = std::cerr.rdbuf(log.rdbuf());
     auto closed = call(CV_StdHttpAccept, {listener});
+    std::cerr.rdbuf(previous);
+    cv_leave(&ctx, cv_bool(false));
+    require(log.str().find("Castle async error: HTTP\n  at async submit (score.rook:14:9)") !=
+                std::string::npos, "missing async caller in HTTP profile");
     require(field(closed, 0) == "error", "closed listener");
     auto invalid = call(CV_StdHttpStart, {str("GET"), str("https://"), empty, body, str("")});
     require(field(invalid, 0) == "error" && ctx.metrics.httpErrors == 2, "bad HTTP URL");

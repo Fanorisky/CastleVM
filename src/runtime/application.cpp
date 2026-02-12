@@ -140,8 +140,6 @@ CvValue applicationBuiltin(CvContext* ctx, CvBuiltin op, const CvValue* args) {
     case CV_StdFsWriteBytes:
         return fileOperation(ctx, op, args);
     case CV_StdProcessRun:
-    case CV_StdProcessStart:
-    case CV_StdProcessPoll:
         return processBuiltin(ctx, op, args);
     case CV_StdEnvGet: {
         const auto& name = object(args[0]).text;

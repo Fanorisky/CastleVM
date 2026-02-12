@@ -124,11 +124,18 @@ void parseOptions(Options& o, const std::vector<std::string>& args) {
 } // namespace rook
 namespace rook::detail {
 namespace {
+// Frame names preserve the source operation in bytecode and emitted C.
+std::string_view taskName(std::string_view name, std::string_view method) {
+    constexpr std::string_view marker = "$task$";
+    auto pos = name.find(marker);
+    if (!name.starts_with("$frame") || pos == name.npos || !name.ends_with(method)) return {};
+    name.remove_prefix(pos + marker.size());
+    name.remove_suffix(method.size());
+    return name;
+}
 HeapObject* taskReceiver(CvContext* ctx, const Frame& frame, std::string_view method) {
     const auto& fn = ctx->module.functions[frame.fn];
-    std::string_view name(fn.name);
-    if (fn.params && name.starts_with("$frame") && name.find("$task$") != name.npos &&
-        name.ends_with(method) && frame.regs[0].tag == CV_OBJECT)
+    if (fn.params && frame.regs[0].tag == CV_OBJECT && !taskName(fn.name, method).empty())
         return static_cast<HeapObject*>(frame.regs[0].obj);
     return nullptr;
 }
@@ -215,8 +222,12 @@ std::string CvContext::trace() const {
     std::ostringstream out;
     for (auto it = stack.rbegin(); it != stack.rend(); ++it) {
         auto l = it->loc;
-        out << "\n  at " << module.functions[it->fn].name << " (" << module.files[l.file] << ":"
-            << l.line << ":" << l.column << ")";
+        const std::string_view name = module.functions[it->fn].name;
+        auto operation = detail::taskName(name, ".resume");
+        out << "\n  at ";
+        if (!operation.empty()) out << "async " << operation;
+        else out << name;
+        out << " (" << module.files[l.file] << ":" << l.line << ":" << l.column << ")";
     }
     return out.str();
 }
@@ -536,9 +547,19 @@ CvValue cv_builtin(CvContext* c, int op, const CvValue* a) {
     case CV_HeapSize:
         return cv_int(c->heap.size());
     default:
-        if (op >= CV_StdHttpStart && op <= CV_StdHttpClose)
-            return detail::httpBuiltin(c, CvBuiltin(op), a);
-        if (op >= CV_StdArgs && op <= CV_StdProcessPoll)
+        if (op >= CV_StdProcessStart && op <= CV_StdHttpClose) {
+            auto reply = op >= CV_StdHttpStart ? detail::httpBuiltin(c, CvBuiltin(op), a)
+                                               : detail::processBuiltin(c, CvBuiltin(op), a);
+            // A transport failure is a handled Result. Capture the calling task
+            // before returning it, without printing URLs, argv or other payloads.
+            if (c->options.profile && reply.tag == CV_ARRAY &&
+                object(detail::item(reply, 0)).text == "error") {
+                const char* name = op >= CV_StdHttpStart ? "HTTP" : "process";
+                std::cerr << "Castle async error: " << name << c->trace() << '\n';
+            }
+            return reply;
+        }
+        if (op >= CV_StdArgs && op <= CV_StdBytesFromRawString)
             return detail::applicationBuiltin(c, CvBuiltin(op), a);
         if (!c->platform) {
             auto factory = c->options.platformFactory;

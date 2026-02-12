@@ -281,8 +281,9 @@ CvValue startProcess(CvContext* ctx, const CvValue* args) {
 }
 
 bool drainNonblocking(int& fd, std::vector<uint8_t>& output) {
+    // Limit work per stream per scheduler turn even with a continuous producer.
     uint8_t block[8192];
-    for (;;) {
+    for (int reads = 0; reads < 8; ++reads) {
         ssize_t count = ::read(fd, block, sizeof block);
         if (count > 0) {
             output.insert(output.end(), block, block + count);
@@ -297,6 +298,7 @@ bool drainNonblocking(int& fd, std::vector<uint8_t>& output) {
         if (errno == EAGAIN || errno == EWOULDBLOCK) return true;
         return false;
     }
+    return true;
 }
 
 CvValue pollProcess(CvContext* ctx, const CvValue* args) {

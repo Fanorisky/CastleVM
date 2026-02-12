@@ -127,7 +127,11 @@ net::Strings perform(CvContext* ctx, CvBuiltin op, const CvValue* args) {
         }
     }
     if (op == CV_StdHttpStart || op == CV_StdHttpAccept) {
-        if (io.connections.size() >= 256) throw std::runtime_error("connection limit reached");
+        if (io.connections.size() >= 256) {
+            // Let existing exchanges progress before accepting another peer.
+            if (op == CV_StdHttpAccept && io.listeners.contains(id)) return {"pending"};
+            throw std::runtime_error("connection limit reached");
+        }
         std::unique_ptr<net::Connection> conn;
         if (op == CV_StdHttpStart) {
             net::Url url(object(args[1]).text);
