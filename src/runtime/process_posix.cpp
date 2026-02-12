@@ -41,8 +41,10 @@ struct ProcessRegistry {
 namespace rook::detail {
 void releaseProcesses(CvContext* ctx, HeapObject* task) {
     if (ctx->processes)
-        std::erase_if(ctx->processes->running,
-                      [&](auto& entry) { return entry.second->owner == task; });
+        std::erase_if(ctx->processes->running, [&](const auto& entry) {
+            const auto* owner = entry.second->owner;
+            return task ? owner == task : owner && !owner->marked;
+        });
 }
 
 namespace {
@@ -275,9 +277,12 @@ CvValue startProcess(CvContext* ctx, const CvValue* args) {
     process->child = child;
     process->stdoutRead = stdoutRead.release();
     process->stderrRead = stderrRead.release();
-    registry.running.emplace(handle, std::move(process));
     const std::string response[] = {"ok", handle};
-    return stringArray(ctx, response);
+    // Until the caller can receive the handle, let the local owner reap the
+    // child on failure (including managed string allocation limits).
+    auto reply = stringArray(ctx, response);
+    registry.running.emplace(handle, std::move(process));
+    return reply;
 }
 
 bool drainNonblocking(int& fd, std::vector<uint8_t>& output) {

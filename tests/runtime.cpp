@@ -751,6 +751,60 @@ void stdlib() {
         load(stream);
     }, "asynchronous process builtins require RBC 7");
 }
+void listenerLifetime() {
+    CvContext ctx;
+    const CvFunction fn{"host", 1, 0};
+    ctx.module.functions = &fn;
+    auto* regs = cv_enter(&ctx, 0, nullptr);
+    auto listen = [&](int port) {
+        const CvValue args[]{cv_string(&ctx, "127.0.0.1"), cv_int(port), cv_string(&ctx, ""),
+                             cv_string(&ctx, "")};
+        // Trigger a collection between opening the socket and returning its handle.
+        ctx.threshold = ctx.heap.size();
+        auto reply = cv_builtin(&ctx, CV_StdHttpListen, args);
+        require(display(ctx, cv_get(reply, 0)) == "ok", "could not bind released listener");
+        return reply;
+    };
+    auto opened = listen(0);
+    const int port = std::stoi(display(ctx, cv_get(opened, 2)));
+    regs[0] = cv_get(opened, 1);
+    ctx.collect();
+    auto waiting = cv_builtin(&ctx, CV_StdHttpAccept, regs);
+    require(display(ctx, cv_get(waiting, 0)) == "pending", "GC closed a reachable listener");
+    cv_leave(&ctx, cv_void());
+    ctx.collect();
+    auto rebound = listen(port);
+    auto handle = cv_get(rebound, 1);
+    cv_builtin(&ctx, CV_StdHttpClose, &handle);
+    ctx.collect();
+
+    ctx.options.stringBudget = 10;
+    reject([&] { listen(port); }, "string allocation budget exceeded");
+    ctx.options.stringBudget = 0;
+    listen(port);
+    ctx.collect();
+}
+
+void handleAllocation() {
+    CvContext ctx;
+    auto empty = cv_array(&ctx, 0, nullptr);
+    auto delay = cv_string(&ctx, "30");
+    const CvValue child[]{cv_string(&ctx, "sleep"), cv_array(&ctx, 1, &delay)};
+    const CvValue client[]{cv_string(&ctx, "GET"), cv_string(&ctx, "http://127.0.0.1/"), empty,
+                           cv_bytes(&ctx, 0, nullptr), cv_string(&ctx, "")};
+    ctx.options.stringBudget = 1;
+    reject([&] { cv_builtin(&ctx, CV_StdProcessStart, child); }, "string allocation budget");
+    reject([&] { cv_builtin(&ctx, CV_StdHttpStart, client); }, "string allocation budget");
+    ctx.options.stringBudget = 0;
+
+    // Both registries start at handle 1. Neither operation could return it.
+    auto id = cv_string(&ctx, "1");
+    auto process = cv_builtin(&ctx, CV_StdProcessPoll, &id);
+    require(display(ctx, cv_get(process, 1)) == "unknown process handle", "child still running");
+    auto http = cv_builtin(&ctx, CV_StdHttpPoll, &id);
+    require(display(ctx, cv_get(http, 1)) == "HTTP: connection closed", "client still running");
+}
+
 void networking() {
     CvContext ctx;
     ctx.options.profile = true;
@@ -849,6 +903,10 @@ int main(int argc, char** argv) {
             gcProfile();
         else if (name == "network")
             networking();
+        else if (name == "listener")
+            listenerLifetime();
+        else if (name == "handles")
+            handleAllocation();
         else if (name == "stdlib")
             stdlib();
         else
