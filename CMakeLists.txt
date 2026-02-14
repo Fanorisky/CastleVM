@@ -22,11 +22,14 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
 endif()
 
 add_library(castle_runtime STATIC
-    src/runtime/runtime.cpp src/runtime/application.cpp src/runtime/json.cpp
+    src/runtime/runtime.cpp src/runtime/application.cpp src/runtime/json.cpp src/runtime/plugin.cpp
     src/runtime/process_posix.cpp src/runtime/socket.cpp src/runtime/tls.cpp src/runtime/http.cpp src/runtime/network.cpp)
 include(cmake/Network.cmake)
 add_library(CastleVM::castle_runtime ALIAS castle_runtime)
 target_compile_features(castle_runtime PUBLIC cxx_std_20)
+if(CMAKE_DL_LIBS AND NOT EMSCRIPTEN AND NOT ANDROID)
+    target_link_libraries(castle_runtime PUBLIC ${CMAKE_DL_LIBS})
+endif()
 target_include_directories(castle_runtime PUBLIC
     $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/include>
     $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
@@ -64,3 +67,6 @@ install(DIRECTORY include/rook DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}")
 if(CMAKE_SOURCE_DIR STREQUAL PROJECT_SOURCE_DIR AND BUILD_TESTING)
     add_subdirectory(tests)
 endif()
+
+install(FILES cmake/RookPluginConfig.cmake DESTINATION "${CMAKE_INSTALL_LIBDIR}/cmake/RookPlugin")
+install(FILES docs/plugins.md DESTINATION "${CMAKE_INSTALL_DATADIR}/doc/RookPlugin")

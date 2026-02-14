@@ -5,7 +5,8 @@ namespace rook::detail {
 CvValue stringValue(CvContext*, std::string);
 CvValue applicationBuiltin(CvContext*, CvBuiltin, const CvValue*);
 inline bool managed(CvTag tag) {
-    return tag == CV_STRING || tag == CV_ARRAY || tag == CV_OBJECT || tag == CV_BYTES;
+    return tag == CV_STRING || tag == CV_ARRAY || tag == CV_OBJECT || tag == CV_BYTES ||
+           tag == CV_HANDLE;
 }
 inline HeapObject& object(CvValue v) {
     if (!managed(v.tag) || !v.obj) [[unlikely]]

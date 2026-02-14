@@ -10,7 +10,7 @@ int main(int argc, char** argv) {
     if (argc < 2 || std::string(argv[1]) == "--help" || std::string(argv[1]) == "-h") {
         std::cerr << "Usage: castlevm FILE.rbc [--debug] [--profile] [--limit N] [--headless] "
                      "[--frames N] [--assets DIR] [--input FILE] [--screenshot FILE.png] "
-                     "[--renderer NAME] [--render-stats] [-- ARG...]\n";
+                     "[--renderer NAME] [--render-stats] [--trust-plugins --plugin FILE] [-- ARG...]\n";
         return argc < 2 ? 1 : 0;
     }
     try {

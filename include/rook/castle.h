@@ -1,5 +1,6 @@
 #ifndef ROOK_CASTLE_H
 #define ROOK_CASTLE_H
+#include "plugin.h"
 #include <float.h>
 #include <math.h>
 #include <stddef.h>
@@ -18,7 +19,8 @@ typedef enum {
     CV_ARRAY,
     CV_OBJECT,
     CV_FLOAT32,
-    CV_BYTES
+    CV_BYTES,
+    CV_HANDLE
 } CvTag;
 typedef struct CvValue {
     union {
@@ -142,6 +144,9 @@ void cv_tick(CvContext*, int, int, int);
 CvValue cv_leave(CvContext*, CvValue);
 int cv_start(int, char**, const CvModule*, CvCode, CvSetup);
 void cv_bind(CvContext*, const char*, CvNative, void*);
+/* Runtime setup operations used by generated C, before entering user code. */
+void cv_plugin_require(CvContext*, const char* name, const char* signature);
+void cv_plugin_static(CvContext*, const char* name, const char* version, RookPluginEntryV1);
 CvValue* cv_args(CvContext*, int);
 
 #ifdef __cplusplus

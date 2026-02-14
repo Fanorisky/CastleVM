@@ -1,5 +1,6 @@
 #include "rook/program.hpp"
 #include "rook/castle.h"
+#include "rook/plugin_contract.hpp"
 #include <algorithm>
 #include <deque>
 #include <optional>
@@ -32,7 +33,8 @@ struct Verifier {
         }
         check(name == "Int" || name == "Bool" || name == "String" || name == "Float" ||
                   (name == "Float32" && p.inputVersion >= 4) ||
-                  (name == "Bytes" && p.inputVersion >= 6) || p.classId(std::string(name)) >= 0,
+                  (name == "Bytes" && p.inputVersion >= 6) ||
+                  (p.inputVersion >= 7 && plugin::handle(name)) || p.classId(std::string(name)) >= 0,
               "invalid type");
     }
     void header(const Function& f, bool external) const {
@@ -58,7 +60,7 @@ struct Verifier {
             check(!name.empty() && name != "Void" && name != "Int" && name != "Float" &&
                       name != "Float32" && name != "Bytes" && name != "String" &&
                       name != "Bool" && name != "*" &&
-                      !arrayType(name) && seen.insert(name).second,
+                      !arrayType(name) && !plugin::handle(name) && seen.insert(name).second,
                   "invalid class name");
             if (cls.abstract)
                 check(cls.fields.empty() && cls.base == -1 && cls.contracts.empty(),
@@ -440,8 +442,16 @@ struct Verifier {
             if (cls.abstract) abstract.insert(cls.methods.begin(), cls.methods.end());
         for (size_t j = 0; j < p.functions.size(); ++j)
             header(p.functions[j], abstract.contains(int(j)));
-        for (auto& f : p.externals)
+        std::set<std::string> plugins;
+        for (auto& f : p.externals) {
             header(f, true);
+            if (f.name.starts_with(plugin::prefix)) {
+                check(p.inputVersion >= 7 && plugins.insert(f.name).second, "duplicate or legacy plugin binding");
+                try {
+                    plugin::signature(f);
+                } catch (const std::runtime_error& e) { fail(e.what()); }
+            }
+        }
         classes();
         for (auto& f : p.functions) {
             context = " in " + f.name;
