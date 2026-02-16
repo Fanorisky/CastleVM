@@ -3,7 +3,7 @@
 set -euo pipefail
 dest=$(realpath -m "${1:-dist}")
 cd "$(dirname "$0")/.."
-name=rook-plugin-sdk-1.0.0-rc.1
+name=rook-plugin-sdk-1.0.0
 mkdir -p "$dest"
 temp=$(mktemp -d)
 trap 'rm -rf "$temp"' EXIT
