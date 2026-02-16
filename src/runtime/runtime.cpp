@@ -172,7 +172,7 @@ CvValue CvContext::allocate(CvTag tag) {
     v.obj = ptr.get();
     return v;
 }
-void CvContext::collect() {
+void CvContext::collect(const CvValue* arguments, size_t count) {
     const bool measure = options.profile;
     const auto started = measure ? std::chrono::steady_clock::now()
                                  : std::chrono::steady_clock::time_point{};
@@ -190,6 +190,8 @@ void CvContext::collect() {
     for (auto& frame : stack)
         for (int i = 0; i < module.functions[frame.fn].registers; ++i)
             mark(frame.regs[i]);
+    for (size_t i = 0; i < count; ++i)
+        mark(arguments[i]);
     while (!work.empty()) {
         auto* o = work.back();
         work.pop_back();
@@ -465,11 +467,8 @@ CvValue cv_external(CvContext* c, const char* name, CvTag result, const CvValue*
     }
     if (it == c->bindings.end()) throw std::runtime_error("unbound native function: "s + name);
     auto binding = it->second;
-    // Plugin results allocate inside the borrowed-value scope. Collect at the
-    // call boundary while all argument registers are still live.
-    if (c->plugins && !c->inNative && c->heap.size() >= c->threshold &&
-        std::string_view(name).starts_with(plugin::prefix))
-        c->collect();
+    if (c->inNative && c->plugins && std::string_view(name).starts_with(plugin::prefix))
+        throw std::runtime_error("cannot reenter a plugin from a native callback");
     struct Restore {
         CvContext* ctx;
         bool previous;

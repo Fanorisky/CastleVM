@@ -163,7 +163,7 @@ struct CvContext {
             ++stats[frame.fn].instructions;
     }
     CvValue allocate(CvTag);
-    void collect();
+    void collect(const CvValue* arguments = nullptr, size_t count = 0);
     std::string trace() const;
     void finish();
 };

@@ -78,6 +78,23 @@ Start with [host.c](../examples/host.c) and the [C API](../include/rook/embed.h)
 
 For C++, call `rook::load` on a binary stream, construct [rook::VM](../include/rook/vm.hpp), register callbacks with `bind`, and call `run`. Catch `std::exception` for load or execution errors. See [runtime tests](../tests/runtime.cpp) for an in-memory host and a custom platform.
 
+## Native plugin hosts
+
+The [public plugin ABI](plugins.md) is independent of RBC. RBC 7 uses existing external table entries named `$plugin.component.export` and opaque `Handle<component.Kind>` types. The verifier checks these declarations before execution. Older files retain their ordinary external bindings. Every VM run owns a new instance of each registered plugin. Native code has the full privileges of its host.
+
+Use the additional `cv_run_file_with_plugins` or `cv_run_bytes_with_plugins` functions in [embed.h](../include/rook/embed.h) to supply plugin sources without changing `CvHost`. For example, register a linked plugin as follows.
+
+```c
+extern const RookPluginDescriptorV1* ROOK_PLUGIN_CALL rook_plugin_sample_v1(void);
+CvPluginSourceV1 source = {"sample", "1.0.0", NULL, rook_plugin_sample_v1};
+CvPluginsV1 plugins = {sizeof(CvPluginsV1), 0, 1, &source};
+int result = 0;
+char error[512];
+int status = cv_run_file_with_plugins("sample.rbc", NULL, &plugins, &result, error, sizeof error);
+```
+
+For a trusted desktop shared library, provide an absolute library path, a null entry and `trust_libraries = 1`. The entire configuration must remain valid until the call returns. As in the original entry points, a nonzero status indicates a host or runtime error and `result` is the separate program return code. C++ hosts use `Options::plugins` and `Options::trustPlugins`. Do not reenter the VM from a plugin.
+
 ## Platform providers
 
 A host can set `rook::Options::platformFactory` to a function that returns a new `std::unique_ptr<rook::Platform>`. The first platform call creates the instance. Successful completion invokes `finish()`. The VM releases its platform when the context is destroyed.
