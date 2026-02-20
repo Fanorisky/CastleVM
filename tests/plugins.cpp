@@ -95,7 +95,10 @@ void embedding(const char* path, const char* bytecode) {
     check(run() && !status && std::strstr(error, "host plugin table"), "short C host table");
     ++plugins.struct_size;
     source.entry = nullptr;
-    source.library = path;
+    // Wine exposes the cross-build path as /tmp/..., which MinGW does not treat
+    // as absolute. The host API requires an absolute library path.
+    auto library = fs::absolute(path).string();
+    source.library = library.c_str();
     check(run() && !status && std::strstr(error, "--trust-plugins"), "C host trust");
     plugins.trust_libraries = 1;
     check(!run() && status == 42 && !*error, "C host dynamic registration");
@@ -107,7 +110,7 @@ void embedding(const char* path, const char* bytecode) {
     source.name = "probe";
     source.library = "relative";
     check(run() && !status && std::strstr(error, "absolute"), "C host implicit library search");
-    source.library = path;
+    source.library = library.c_str();
     source.entry = rook_plugin_probe_v1;
     check(run() && !status && std::strstr(error, "one static or dynamic"), "ambiguous source");
     fs::remove(bytecode);

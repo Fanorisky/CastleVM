@@ -39,12 +39,16 @@ jobs:
           ctest --test-dir build --output-on-failure -j 2
   windows:
     runs-on: windows-latest
+    defaults:
+      run:
+        shell: msys2 {0}
     steps:
       - run: git config --global core.autocrlf input
       - uses: actions/checkout@v4
-      - uses: cygwin/cygwin-install-action@v7
+      - uses: msys2/setup-msys2@v2
         with:
-          packages: gcc-g++ cmake ninja git python3 openssl ca-certificates curl
-      - name: Compile and test on Windows with Cygwin
-        shell: pwsh
+          msystem: MINGW64
+          update: true
+          install: mingw-w64-x86_64-gcc mingw-w64-x86_64-cmake mingw-w64-x86_64-ninja git
+      - name: Compile and test on Windows with MinGW-w64
         run: bash .github/windows.sh

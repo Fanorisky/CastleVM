@@ -1,14 +1,30 @@
 #include "socket.hpp"
 #include <atomic>
 #include <cerrno>
+#include <climits>
 #include <cstring>
+#include <mutex>
+#include <thread>
+#if defined(_WIN32)
+#ifndef _WIN32_WINNT
+#define _WIN32_WINNT 0x0601
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#else
 #include <fcntl.h>
 #include <netdb.h>
 #include <netinet/in.h>
 #include <poll.h>
 #include <sys/socket.h>
-#include <thread>
 #include <unistd.h>
+#endif
 
 namespace rook::net {
 struct Address {
@@ -16,13 +32,58 @@ struct Address {
     socklen_t length;
 };
 namespace {
-bool pending() {
-    return errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR;
+#if defined(_WIN32)
+using Handle = SOCKET;
+constexpr Handle invalidHandle = INVALID_SOCKET;
+
+void startup() {
+    static std::once_flag once;
+    static int status = 0;
+    std::call_once(once, [] {
+        WSADATA data{};
+        status = WSAStartup(MAKEWORD(2, 2), &data);
+    });
+    if (status) throw std::runtime_error("Winsock startup failed");
 }
+
+int lastError() { return WSAGetLastError(); }
+bool pendingCode(int error) {
+    return error == WSAEWOULDBLOCK || error == WSAEINPROGRESS || error == WSAEINTR;
+}
+std::string errorText(int error) {
+    char* message = nullptr;
+    DWORD size = FormatMessageA(FORMAT_MESSAGE_ALLOCATE_BUFFER | FORMAT_MESSAGE_FROM_SYSTEM |
+                                    FORMAT_MESSAGE_IGNORE_INSERTS,
+                                nullptr, DWORD(error), 0, reinterpret_cast<char*>(&message), 0,
+                                nullptr);
+    std::string text = size && message ? std::string(message, size) : "Winsock error " + std::to_string(error);
+    if (message) LocalFree(message);
+    while (!text.empty() && (text.back() == '\n' || text.back() == '\r' || text.back() == '.'))
+        text.pop_back();
+    return text;
+}
+void closeHandle(Handle handle) { closesocket(handle); }
+Handle native(std::intptr_t fd) { return Handle(fd); }
+std::intptr_t stored(Handle handle) { return std::intptr_t(handle); }
+#else
+using Handle = int;
+constexpr Handle invalidHandle = -1;
+
+void startup() {}
+int lastError() { return errno; }
+bool pendingCode(int error) { return error == EAGAIN || error == EWOULDBLOCK || error == EINTR; }
+std::string errorText(int error) { return std::strerror(error); }
+void closeHandle(Handle handle) { ::close(handle); }
+Handle native(std::intptr_t fd) { return int(fd); }
+std::intptr_t stored(Handle handle) { return handle; }
+#endif
+
+bool pending() { return pendingCode(lastError()); }
 [[noreturn]] void fail(const std::string& what) {
-    throw std::runtime_error(what + ": " + std::strerror(errno));
+    throw std::runtime_error(what + ": " + errorText(lastError()));
 }
 Addresses lookup(const std::string& host, int port, bool numeric) {
+    startup();
     addrinfo hints{};
     hints.ai_socktype = SOCK_STREAM;
     hints.ai_flags = AI_NUMERICSERV | (numeric ? AI_NUMERICHOST : 0);
@@ -38,7 +99,7 @@ Addresses lookup(const std::string& host, int port, bool numeric) {
         if (i->ai_addrlen > sizeof(sockaddr_storage)) continue;
         auto item = std::make_shared<Address>();
         std::memcpy(&item->data, i->ai_addr, i->ai_addrlen);
-        item->length = i->ai_addrlen;
+        item->length = socklen_t(i->ai_addrlen);
         out.push_back(std::move(item));
     }
     return out;
@@ -77,16 +138,24 @@ std::future<Addresses> resolve(std::string host, int port) {
 }
 
 Socket::~Socket() {
-    if (fd >= 0) ::close(fd);
+    if (fd >= 0) closeHandle(native(fd));
 }
-void Socket::configure(int descriptor) {
-    if (fd >= 0) ::close(fd);
+void Socket::configure(std::intptr_t descriptor) {
+    startup();
+    if (fd >= 0) closeHandle(native(fd));
     fd = descriptor;
-    if (fd < 0 || fcntl(fd, F_SETFD, FD_CLOEXEC) < 0 || fcntl(fd, F_SETFL, O_NONBLOCK) < 0)
+    Handle handle = native(fd);
+    if (handle == invalidHandle) fail("configure socket");
+#if defined(_WIN32)
+    u_long mode = 1;
+    if (ioctlsocket(handle, FIONBIO, &mode) != 0) fail("configure socket");
+#else
+    if (fcntl(handle, F_SETFD, FD_CLOEXEC) < 0 || fcntl(handle, F_SETFL, O_NONBLOCK) < 0)
         fail("configure socket");
+#endif
 #ifdef SO_NOSIGPIPE
     int one = 1;
-    if (setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof one)) fail("SO_NOSIGPIPE");
+    if (setsockopt(handle, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof one)) fail("SO_NOSIGPIPE");
 #endif
 }
 int Socket::listen(const std::string& host, int port) {
@@ -94,34 +163,49 @@ int Socket::listen(const std::string& host, int port) {
     if (addresses.empty()) throw std::runtime_error("listen requires an IP address");
     auto address = addresses.front();
     auto* raw = reinterpret_cast<sockaddr*>(&address->data);
-    configure(::socket(raw->sa_family, SOCK_STREAM, 0));
+    configure(stored(::socket(raw->sa_family, SOCK_STREAM, 0)));
+    Handle handle = native(fd);
     int one = 1;
-    if (setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one) != 0 ||
-        ::bind(fd, raw, address->length) || ::listen(fd, 128) ||
-        getsockname(fd, raw, &address->length))
+    if (setsockopt(handle, SOL_SOCKET, SO_REUSEADDR, reinterpret_cast<const char*>(&one),
+                   sizeof one) != 0 ||
+        ::bind(handle, raw, address->length) || ::listen(handle, 128) ||
+        getsockname(handle, raw, &address->length))
         fail("listen");
     return ntohs(raw->sa_family == AF_INET ? reinterpret_cast<sockaddr_in*>(raw)->sin_port
                                            : reinterpret_cast<sockaddr_in6*>(raw)->sin6_port);
 }
 bool Socket::accept(Socket& peer) {
-    int client = ::accept(fd, nullptr, nullptr);
-    if (client < 0 && pending()) return false;
-    peer.configure(client);
+    Handle client = ::accept(native(fd), nullptr, nullptr);
+    if (client == invalidHandle && pending()) return false;
+    peer.configure(stored(client));
     return true;
 }
 Socket::State Socket::connect(const Address& address) {
-    configure(::socket(address.data.ss_family, SOCK_STREAM, 0));
-    if (::connect(fd, reinterpret_cast<const sockaddr*>(&address.data), address.length) == 0)
+    configure(stored(::socket(address.data.ss_family, SOCK_STREAM, 0)));
+    if (::connect(native(fd), reinterpret_cast<const sockaddr*>(&address.data), address.length) == 0)
         return State::Connected;
+#if defined(_WIN32)
+    int error = lastError();
+    return error == WSAEWOULDBLOCK || pendingCode(error) ? State::Pending : State::Failed;
+#else
     return errno == EINPROGRESS || pending() ? State::Pending : State::Failed;
+#endif
 }
 Socket::State Socket::connected() {
-    pollfd p{fd, POLLOUT, 0};
+    Handle handle = native(fd);
+#if defined(_WIN32)
+    WSAPOLLFD p{handle, POLLOUT, 0};
+    int count = WSAPoll(&p, 1, 0);
+    if (!count || (count < 0 && lastError() == WSAEINTR)) return State::Pending;
+#else
+    pollfd p{handle, POLLOUT, 0};
     int count = ::poll(&p, 1, 0);
     if (!count || (count < 0 && errno == EINTR)) return State::Pending;
+#endif
     int error = 0;
     socklen_t size = sizeof error;
-    if (count < 0 || ::getsockopt(fd, SOL_SOCKET, SO_ERROR, &error, &size) || error)
+    if (count < 0 ||
+        ::getsockopt(handle, SOL_SOCKET, SO_ERROR, reinterpret_cast<char*>(&error), &size) || error)
         return State::Failed;
     return State::Connected;
 }
@@ -131,12 +215,14 @@ int Socket::send(const unsigned char* data, size_t size) {
 #else
     constexpr int flags = 0;
 #endif
-    auto count = ::send(fd, data, size, flags);
+    int chunk = size > size_t(INT_MAX) ? INT_MAX : int(size);
+    auto count = ::send(native(fd), reinterpret_cast<const char*>(data), chunk, flags);
     if (count < 0 && !pending()) fail("send");
     return int(count);
 }
 int Socket::receive(unsigned char* data, size_t size) {
-    auto count = ::recv(fd, data, size, 0);
+    int chunk = size > size_t(INT_MAX) ? INT_MAX : int(size);
+    auto count = ::recv(native(fd), reinterpret_cast<char*>(data), chunk, 0);
     if (count < 0 && !pending()) fail("receive");
     return int(count);
 }

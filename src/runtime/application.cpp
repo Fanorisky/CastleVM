@@ -159,10 +159,10 @@ CvValue applicationBuiltin(CvContext* ctx, CvBuiltin op, const CvValue* args) {
     }
     case CV_StdPathJoin: {
         auto path = fs::path(object(args[0]).text) / object(args[1]).text;
-        return stringValue(ctx, path.lexically_normal().string());
+        return stringValue(ctx, path.lexically_normal().generic_string());
     }
     case CV_StdPathParent:
-        return stringValue(ctx, fs::path(object(args[0]).text).parent_path().string());
+        return stringValue(ctx, fs::path(object(args[0]).text).parent_path().generic_string());
     case CV_StdPathName:
         return stringValue(ctx, fs::path(object(args[0]).text).filename().string());
     case CV_StdPathExtension:

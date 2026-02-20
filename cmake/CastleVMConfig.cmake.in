@@ -1,5 +1,6 @@
 @PACKAGE_INIT@
 include(CMakeFindDependencyMacro)
+find_dependency(Threads)
 if(NOT "@CASTLEVM_PLATFORM_PACKAGE@" STREQUAL "")
     find_dependency(@CASTLEVM_PLATFORM_PACKAGE@ CONFIG)
 endif()

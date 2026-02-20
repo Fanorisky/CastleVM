@@ -7,7 +7,15 @@
 #include <cstdio>
 #include <set>
 #include <thread>
-#if !defined(__EMSCRIPTEN__) && !defined(__ANDROID__)
+#if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#elif !defined(__EMSCRIPTEN__) && !defined(__ANDROID__)
 #include <dlfcn.h>
 #endif
 
@@ -62,7 +70,9 @@ void dispose(RookPluginDestroyV1 fn, void* data) noexcept {
 struct Library {
     void* handle = nullptr;
     ~Library() {
-#if !defined(__EMSCRIPTEN__) && !defined(__ANDROID__)
+#if defined(_WIN32)
+        if (handle) FreeLibrary(static_cast<HMODULE>(handle));
+#elif !defined(__EMSCRIPTEN__) && !defined(__ANDROID__)
         if (handle) dlclose(handle);
 #endif
     }
@@ -81,6 +91,17 @@ struct Library {
 #if defined(__EMSCRIPTEN__) || defined(__ANDROID__)
         return nullptr;
 #else
+#if defined(_WIN32)
+        auto absolute = fs::canonical(fs::absolute(path));
+        handle = LoadLibraryExW(absolute.c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
+        if (!handle)
+            throw std::runtime_error("cannot load plugin " + path.string() + ": Windows error " +
+                                     std::to_string(GetLastError()));
+        auto entry = GetProcAddress(static_cast<HMODULE>(handle), ROOK_PLUGIN_ENTRY_SYMBOL_V1);
+        if (!entry)
+            throw std::runtime_error("missing " ROOK_PLUGIN_ENTRY_SYMBOL_V1 " in " + path.string());
+        return reinterpret_cast<RookPluginEntryV1>(reinterpret_cast<void*>(entry));
+#else
         handle = dlopen(fs::canonical(path).c_str(), RTLD_NOW | RTLD_LOCAL);
         if (!handle)
             throw std::runtime_error("cannot load plugin " + path.string() + ": " + dlerror());
@@ -88,6 +109,7 @@ struct Library {
         if (!entry)
             throw std::runtime_error("missing " ROOK_PLUGIN_ENTRY_SYMBOL_V1 " in " + path.string());
         return reinterpret_cast<RookPluginEntryV1>(entry);
+#endif
 #endif
     }
 };

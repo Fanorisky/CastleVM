@@ -528,10 +528,11 @@ CvValue cv_builtin(CvContext* c, int op, const CvValue* a) {
         return cv_float(double(c->rng >> 11) * 0x1p-53);
     case CV_Substring: {
         auto& text = object(a[0]).text;
-        if (a[1].i < 0 || a[2].i < 0 || uint64_t(a[1].i) > text.size() ||
-            uint64_t(a[2].i) > text.size() - a[1].i)
+        if (a[1].i < 0 || a[2].i < 0 || a[1].i > INT64_MAX - a[2].i)
             throw std::runtime_error("substring out of bounds");
-        return stringValue(c, text.substr(a[1].i, a[2].i));
+        size_t start = detail::utf8Offset(text, a[1].i);
+        size_t end = detail::utf8Offset(text, a[1].i + a[2].i);
+        return stringValue(c, text.substr(start, end - start));
     }
     case CV_StdTaskAwait:
         if (c->options.profile) {

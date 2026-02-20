@@ -1,4 +1,5 @@
 #include "rook/embed.h"
+#include "rook/host.hpp"
 #include "rook/vm.hpp"
 #include <bit>
 #include <cmath>
@@ -261,7 +262,7 @@ void singlePrecision() {
     cv_leave(&ctx, cv_void());
     require(ctx.heap.empty(), "scalar mistaken for a GC root");
 }
-void host() {
+void hostBindings() {
     auto p = sample();
     p.externals.push_back({"award", "Int", 1, {{"Int", "value"}}, {}, {}});
     p.functions[0].code[2] = {Op::External, {}, 0, -1, -1, 0, {1}};
@@ -666,10 +667,15 @@ void stdlib() {
     require(cv_length(cv_builtin(&ctx, CV_StdDecodeUtf8, invalidUtf8.data())).i == 0,
             "invalid UTF-8 Bytes were accepted");
 
-    auto executable = cv_string(&ctx, "printf");
-    auto format = cv_string(&ctx, "%s");
+    std::error_code probeError;
+    auto probePath = host::executablePath(probeError).parent_path() / "process_probe";
+#ifdef _WIN32
+    probePath += ".exe";
+#endif
+    auto probe = probePath.string();
+    auto executable = cv_string(&ctx, probe.c_str());
     auto argument = cv_string(&ctx, "space and shell ; $(touch nope)");
-    std::array<CvValue, 2> processArgs{format, argument};
+    std::array<CvValue, 1> processArgs{argument};
     auto argArray = cv_array(&ctx, int(processArgs.size()), processArgs.data());
     std::array<CvValue, 2> runArgs{executable, argArray};
     auto processResult = cv_builtin(&ctx, CV_StdProcessRun, runArgs.data());
@@ -678,23 +684,26 @@ void stdlib() {
                 display(ctx, cv_get(processResult, 2)) == "space and shell ; $(touch nope)" &&
                 display(ctx, cv_get(processResult, 3)).empty(),
             "process argument boundaries or captured output");
-    executable = cv_string(&ctx, "/usr/bin/false");
-    runArgs[0] = executable;
+    auto failFlag = cv_string(&ctx, "--fail");
+    std::array<CvValue, 1> failArgs{failFlag};
+    runArgs[1] = cv_array(&ctx, 1, failArgs.data());
     processResult = cv_builtin(&ctx, CV_StdProcessRun, runArgs.data());
     require(display(ctx, cv_get(processResult, 0)) == "ok" &&
                 display(ctx, cv_get(processResult, 1)) == "1",
             "nonzero process exit should be a completed result");
     executable = cv_string(&ctx, "/not/a/rook/process");
     runArgs[0] = executable;
+    runArgs[1] = argArray;
     processResult = cv_builtin(&ctx, CV_StdProcessRun, runArgs.data());
     require(display(ctx, cv_get(processResult, 0)) == "error" &&
                 display(ctx, cv_get(processResult, 1)).find("cannot launch") == 0,
             "missing process executable should be a launch error");
 
-    executable = cv_string(&ctx, "sleep");
-    auto delay = cv_string(&ctx, "0.02");
-    std::array<CvValue, 1> delayArgs{delay};
-    runArgs = {executable, cv_array(&ctx, 1, delayArgs.data())};
+    executable = cv_string(&ctx, probe.c_str());
+    auto sleepFlag = cv_string(&ctx, "--sleep");
+    auto delay = cv_string(&ctx, "20");
+    std::array<CvValue, 2> delayArgs{sleepFlag, delay};
+    runArgs = {executable, cv_array(&ctx, 2, delayArgs.data())};
     auto started = cv_builtin(&ctx, CV_StdProcessStart, runArgs.data());
     require(display(ctx, cv_get(started, 0)) == "ok", "asynchronous process launch failed");
     auto handle = cv_get(started, 1);
@@ -788,8 +797,17 @@ void listenerLifetime() {
 void handleAllocation() {
     CvContext ctx;
     auto empty = cv_array(&ctx, 0, nullptr);
-    auto delay = cv_string(&ctx, "30");
-    const CvValue child[]{cv_string(&ctx, "sleep"), cv_array(&ctx, 1, &delay)};
+    std::error_code probeError;
+    auto probePath = host::executablePath(probeError).parent_path() / "process_probe";
+#ifdef _WIN32
+    probePath += ".exe";
+#endif
+    auto probe = probePath.string();
+    auto sleepFlag = cv_string(&ctx, "--sleep");
+    auto delay = cv_string(&ctx, "30000");
+    const CvValue sleepArgs[]{sleepFlag, delay};
+    auto sleepArray = cv_array(&ctx, 2, sleepArgs);
+    const CvValue child[]{cv_string(&ctx, probe.c_str()), sleepArray};
     const CvValue client[]{cv_string(&ctx, "GET"), cv_string(&ctx, "http://127.0.0.1/"), empty,
                            cv_bytes(&ctx, 0, nullptr), cv_string(&ctx, "")};
     ctx.options.stringBudget = 1;
@@ -886,7 +904,7 @@ int main(int argc, char** argv) {
         else if (name == "float32")
             singlePrecision();
         else if (name == "host")
-            host();
+            hostBindings();
         else if (name == "platform")
             platform();
         else if (name == "reload")
