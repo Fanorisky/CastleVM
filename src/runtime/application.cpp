@@ -8,14 +8,50 @@
 #include <cstring>
 #include <fstream>
 #include <limits>
+#include <optional>
 #include <span>
 #include <thread>
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#endif
 
 namespace rook::detail {
 namespace {
 std::string rawString(const std::vector<uint8_t>& bytes) {
     if (bytes.empty()) return {};
     return {reinterpret_cast<const char*>(bytes.data()), bytes.size()};
+}
+
+std::optional<std::string> environmentValue(const std::string& name) {
+#ifdef _WIN32
+    // getenv converts to the ANSI code page and loses characters outside it.
+    const auto key = fs::path(name).wstring();
+    std::wstring value(256, L'\0');
+    for (;;) {
+        SetLastError(ERROR_SUCCESS);
+        const DWORD size = GetEnvironmentVariableW(key.c_str(), value.data(), DWORD(value.size()));
+        if (!size && GetLastError() != ERROR_SUCCESS) return std::nullopt;
+        const bool complete = size < value.size();
+        value.resize(size);
+        if (complete) break;
+    }
+    if (value.empty()) return std::string{};
+    const int bytes = WideCharToMultiByte(CP_UTF8, 0, value.data(), int(value.size()), nullptr, 0,
+                                          nullptr, nullptr);
+    std::string text(size_t(bytes), '\0');
+    WideCharToMultiByte(CP_UTF8, 0, value.data(), int(value.size()), text.data(), bytes, nullptr,
+                        nullptr);
+    return text;
+#else
+    if (const char* value = std::getenv(name.c_str())) return value;
+    return std::nullopt;
+#endif
 }
 
 } // namespace
@@ -145,10 +181,8 @@ CvValue applicationBuiltin(CvContext* ctx, CvBuiltin op, const CvValue* args) {
         const auto& name = object(args[0]).text;
         if (name.empty() || name.find('\0') != name.npos || name.find('=') != name.npos)
             return cv_array(ctx, 0, nullptr);
-        if (auto value = std::getenv(name.c_str())) {
-            const std::string values[] = {value};
-            return stringArray(ctx, values);
-        }
+        if (auto value = environmentValue(name))
+            return stringArray(ctx, std::span<const std::string>(&*value, 1));
         return cv_array(ctx, 0, nullptr);
     }
     case CV_StdCurrentDir: {
