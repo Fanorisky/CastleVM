@@ -42,7 +42,7 @@ void linkage(const char* path) {
     std::stringstream bytes;
     save(p, bytes);
     auto roundtrip = load(bytes);
-    check(roundtrip.inputVersion == 7, "RBC version");
+    check(roundtrip.inputVersion == bytecodeVersion, "RBC version");
     reject([&] { VM(p).run(); }, "missing plugin export");
     Options linked;
     linked.plugins.push_back({"probe", "1.0.0", {}, rook_plugin_probe_v1});

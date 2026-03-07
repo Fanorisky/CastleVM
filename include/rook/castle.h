@@ -73,6 +73,15 @@ static inline CvValue cv_add(CvValue a, CvValue b) {
 static inline CvValue cv_sub(CvValue a, CvValue b) {
     return cv_int((int64_t)((uint64_t)a.i - (uint64_t)b.i));
 }
+static inline CvValue cv_and(CvValue a, CvValue b) {
+    return cv_int(a.i & b.i);
+}
+static inline CvValue cv_or(CvValue a, CvValue b) {
+    return cv_int(a.i | b.i);
+}
+static inline CvValue cv_xor(CvValue a, CvValue b) {
+    return cv_int(a.i ^ b.i);
+}
 static inline CvValue cv_mul(CvValue a, CvValue b) {
     return cv_int((int64_t)((uint64_t)a.i * (uint64_t)b.i));
 }
@@ -133,6 +142,9 @@ CvValue cv_concat(CvContext*, CvValue, CvValue);
 CvValue cv_equal(CvValue, CvValue);
 CvValue cv_div(CvValue, CvValue);
 CvValue cv_mod(CvValue, CvValue);
+/* Shift counts outside 0 to 63 raise an error. Right shifts keep the sign. */
+CvValue cv_shl(CvValue, CvValue);
+CvValue cv_shr(CvValue, CvValue);
 CvValue cv_fdiv(CvValue, CvValue);
 CvValue cv_fdiv32(CvValue, CvValue);
 CvValue cv_builtin(CvContext*, int, const CvValue*);

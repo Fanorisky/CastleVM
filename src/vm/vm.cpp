@@ -265,6 +265,23 @@ template <bool observed> CvValue VM::call(int id, const CvValue* args) {
             publish();
             r[a] = detail::remainder(r[b], r[c]);
             break;
+        case Op::AndI:
+            r[a] = cv_and(r[b], r[c]);
+            break;
+        case Op::OrI:
+            r[a] = cv_or(r[b], r[c]);
+            break;
+        case Op::XorI:
+            r[a] = cv_xor(r[b], r[c]);
+            break;
+        case Op::ShlI:
+            publish();
+            r[a] = detail::shiftLeft(r[b], r[c]);
+            break;
+        case Op::ShrI:
+            publish();
+            r[a] = detail::shiftRight(r[b], r[c]);
+            break;
         case Op::NegI:
             r[a] = cv_sub(cv_int(0), r[b]);
             break;

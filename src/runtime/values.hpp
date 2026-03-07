@@ -71,6 +71,18 @@ inline CvValue divide(CvValue a, CvValue b) {
         return a;
     return cv_int(a.i / b.i);
 }
+inline void shiftCount(CvValue count) {
+    if (uint64_t(count.i) > 63) [[unlikely]]
+        throw std::runtime_error("shift count " + std::to_string(count.i) + " is outside 0 to 63");
+}
+inline CvValue shiftLeft(CvValue a, CvValue b) {
+    shiftCount(b);
+    return cv_int(int64_t(uint64_t(a.i) << b.i));
+}
+inline CvValue shiftRight(CvValue a, CvValue b) {
+    shiftCount(b);
+    return cv_int(a.i >> b.i);
+}
 inline CvValue remainder(CvValue a, CvValue b) {
     if (!b.i) [[unlikely]]
         throw std::runtime_error("remainder by zero");
