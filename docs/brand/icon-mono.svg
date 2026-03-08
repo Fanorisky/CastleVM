@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="520" height="520" viewBox="0 0 520 520" role="img" aria-label="CastleVM">
+<svg x="129.5" y="100" width="261" height="320" viewBox="32 6 176 216">
+<mask id="m" maskUnits="userSpaceOnUse" x="0" y="0" width="240" height="240">
+<path fill="#fff" d="M0 0H240V240H0Z"/>
+<path stroke="#000" stroke-width="12" transform="matrix(1 .5 0 1 32 50)" d="M0 0H17.6V16H35.2V0H52.8V16H70.4V0H88V72H0Z"/>
+<path stroke="#000" stroke-width="12" transform="matrix(1 -.5 0 1 120 94)" d="M0 0H17.6V16H35.2V0H52.8V16H70.4V0H88V72H0Z"/>
+</mask>
+<mask id="s" maskUnits="userSpaceOnUse" x="0" y="0" width="240" height="240">
+<path fill="#fff" d="M0 0H240V240H0Z"/>
+<path d="M117 80H123V170H117Z"/>
+</mask>
+<g fill="#12161F">
+<g mask="url(#m)">
+<path transform="matrix(1 -.5 0 1 32 50)" d="M35.2 0H52.8V16H70.4V0H88.4V36H35.2Z"/>
+<path transform="matrix(1 .5 0 1 120 6)" d="M0 0H17.6V16H35.2V0H52.8V36H0Z"/>
+</g>
+<g mask="url(#s)">
+<path transform="matrix(1 .5 0 1 32 50)" d="M0 0H17.6V16H35.2V0H52.8V16H70.4V0H88V72H55V45A11 11 0 0 0 33 45V72H0Z"/>
+<path transform="matrix(1 -.5 0 1 120 94)" d="M0 0H17.6V16H35.2V0H52.8V16H70.4V0H88V72H0Z"/>
+</g>
+<path d="M32 132L120 176L208 132V150L120 194L32 150Z"/>
+<path d="M32 160L120 204L208 160V178L120 222L32 178Z"/>
+</g>
+</svg>
+</svg>

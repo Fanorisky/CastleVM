@@ -1,4 +1,9 @@
-# CastleVM
+<h1 align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/brand/logo-dark.svg">
+    <img src="docs/brand/logo-light.svg" alt="CastleVM" width="460">
+  </picture>
+</h1>
 
 CastleVM runs Rook bytecode (`.rbc`) and embeds in C11 and C++20 applications. The interpreter and native programs compiled by [Rook](https://github.com/Fanorisky/RookLang) share the same runtime for values, memory management, native calls, and stack traces.
 
