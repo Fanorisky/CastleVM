@@ -42,7 +42,7 @@ int main(void) {
 }
 ```
 
-This C program runs a bytecode file and stops it after a million VM instructions.
+This C program runs a bytecode file with a limit of one million VM instructions.
 
 ## Building CastleVM
 
