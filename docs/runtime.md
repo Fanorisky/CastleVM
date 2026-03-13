@@ -59,7 +59,9 @@ A collection can retain storage for up to 256 reclaimed small objects. The colle
 
 Generated native code can reserve an untraced buffer for numeric records in the current frame. Its first reservation is limited to 1 MiB for supported layouts. Further growth copies the initialized records into a larger buffer. Pointers into the old storage become invalid on growth. Returning from the frame releases every buffer it owns.
 
-A closure holds its captured bindings in an object. Mutable captures use shared heap cells. A suspended coroutine keeps the registers needed to resume. During a frame-boundary reload, the VM rejects changes to active functions, suspended continuations, or incompatible layouts.
+A closure holds its captured bindings in an object. Mutable captures use shared heap cells. A suspended coroutine keeps the registers needed to resume.
+
+A frame-boundary reload needs matching files, declarations, class layouts and signatures. Any change to these requires a restart. If the changed code belongs to an active function or a suspended coroutine, the VM keeps the new program and retries at later frames, at most every 250 ms. A newer program replaces the waiting one, and a failed compile discards it. A function that never returns, such as the main loop, cannot be replaced while it runs.
 
 ## Application options
 
