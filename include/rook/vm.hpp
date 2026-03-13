@@ -17,6 +17,8 @@ class VM {
     CvContext ctx;
     struct Debugger;
     std::unique_ptr<Debugger> debugger;
+    struct PendingReload;
+    std::unique_ptr<PendingReload> pending;
     template <bool observed> CvValue call(int id, const CvValue* args);
 
   public:

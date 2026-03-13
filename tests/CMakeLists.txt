@@ -30,7 +30,7 @@ target_compile_features(process_probe PRIVATE c_std_11)
 add_executable(castle_tests runtime.cpp)
 target_link_libraries(castle_tests PRIVATE CastleVM::castle)
 add_dependencies(castle_tests process_probe)
-foreach(test codec bitwise versions float32 host platform reload copy heap buffers frames gcprofile stdlib network listener handles)
+foreach(test codec bitwise versions float32 host platform reload reload_retry reload_suspended reload_rejected copy heap buffers frames gcprofile stdlib network listener handles)
     add_test(NAME runtime_${test} COMMAND castle_tests ${test})
 endforeach()
 

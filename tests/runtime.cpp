@@ -1,11 +1,14 @@
 #include "rook/embed.h"
 #include "rook/host.hpp"
 #include "rook/vm.hpp"
+#include <array>
 #include <bit>
+#include <chrono>
 #include <cmath>
 #include <cstdlib>
 #include <iostream>
 #include <sstream>
+#include <thread>
 
 using namespace rook;
 namespace {
@@ -455,6 +458,163 @@ void nestedReload() {
     require(vm.run() == 42 && vm.context().ticks == 7, "caller did not resume after nested reload");
     opts.limit = 6;
     reject([&] { VM(p, opts).run(); }, "instruction limit exceeded\n  at main (example.rook:1:1)");
+}
+struct FrameMock : Mock {
+    void finish() override {}
+};
+Function intFunction(std::string name, std::vector<Slot> regs, std::vector<Ins> code) {
+    return {std::move(name), "Int", 0, std::move(regs), std::move(code), {}};
+}
+// main presents once inside Hero.update, then five times on its own, and returns Hero.update().
+Program retrySample() {
+    const Ins present{Op::Builtin, {}, -1, -1, -1, CV_Present, {}};
+    auto p = sample();
+    p.classes.push_back({"Hero", -1, {{"Int", "health"}}, {}});
+    p.functions[0].code = {{Op::Call, {}, 0, -1, -1, 1, {}}};
+    p.functions[0].code.insert(p.functions[0].code.end(), 5, present);
+    p.functions[0].code.push_back({Op::Call, {}, 0, -1, -1, 2, {}});
+    p.functions[0].code.push_back({Op::Return, {}, 0, -1, -1, 0, {}});
+    p.functions.push_back(intFunction(
+        "Hero.update", {{"Int", "value"}},
+        {{Op::Int, {}, 0, -1, -1, 1, {}}, present, {Op::Return, {}, 0, -1, -1, 0, {}}}));
+    p.functions.push_back(intFunction(
+        "score", {{"Int", "value"}},
+        {{Op::Int, {}, 0, -1, -1, 1, {}}, {Op::Return, {}, 0, -1, -1, 0, {}}}));
+    return p;
+}
+size_t occurrences(const std::string& text, const std::string& part) {
+    size_t count = 0;
+    for (size_t at = 0; (at = text.find(part, at)) != text.npos; at += part.size())
+        ++count;
+    return count;
+}
+struct Watched {
+    int64_t result;
+    std::string log;
+};
+Watched watched(const Program& p, std::function<std::optional<Program>(int)> next) {
+    Options opts;
+    opts.platformFactory = [](const Options&) -> std::unique_ptr<Platform> {
+        return std::make_unique<FrameMock>();
+    };
+    VM vm(p, opts);
+    int frame = 0;
+    vm.watch([&] { return next(++frame); });
+    std::ostringstream log;
+    struct Restore {
+        std::streambuf* previous;
+        ~Restore() { std::cerr.rdbuf(previous); }
+    } restore{std::cerr.rdbuf(log.rdbuf())};
+    const auto result = vm.run();
+    return {result, log.str()};
+}
+void pause() {
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+}
+void retriedReload() {
+    const std::string blocked = "keeping current code: function Hero.update is active, will retry";
+    const std::string applied = "reloaded at frame boundary";
+    const auto original = retrySample();
+    auto edited = original;
+    edited.functions[1].code[0].imm = 5;
+    edited.functions[2].code[0].imm = 10;
+    auto run = watched(original, [&](int frame) -> std::optional<Program> {
+        if (frame == 1) return edited;
+        if (frame == 4) pause();
+        return std::nullopt;
+    });
+    require(run.result == 10 && occurrences(run.log, blocked) == 1 &&
+                occurrences(run.log, applied) == 1,
+            "pending reload was not applied once idle");
+
+    auto newer = original;
+    newer.functions[2].code[0].imm = 20;
+    run = watched(original, [&](int frame) -> std::optional<Program> {
+        if (frame == 1) return edited;
+        if (frame == 2) return newer;
+        if (frame == 4) pause();
+        return std::nullopt;
+    });
+    require(run.result == 20 && occurrences(run.log, applied) == 1,
+            "newer candidate did not replace the pending reload");
+
+    run = watched(original, [&](int frame) -> std::optional<Program> {
+        if (frame == 1) return edited;
+        if (frame == 2) throw std::runtime_error("syntax error");
+        if (frame == 4) pause();
+        return std::nullopt;
+    });
+    require(run.result == 1 && !occurrences(run.log, applied) &&
+                occurrences(run.log, "keeping current code: syntax error") == 1,
+            "failed compile kept the pending reload");
+
+    // The entry function never leaves the stack.
+    auto loop = original;
+    loop.functions[0].code.insert(loop.functions[0].code.begin(), {Op::Int, {}, 0, -1, -1, 0, {}});
+    run = watched(original, [&](int frame) -> std::optional<Program> {
+        if (frame == 1) return loop;
+        if (frame > 3) pause();
+        return std::nullopt;
+    });
+    require(run.result == 1 && !occurrences(run.log, applied) &&
+                occurrences(run.log, "function main is active, will retry") == 1,
+            "blocked main loop was reported more than once");
+}
+void suspendedReload() {
+    auto p = retrySample();
+    p.classes.push_back({"$frame2$task$score", -1, {{"Int", "$state"}}, {3}});
+    p.functions[0].regs.push_back({"$frame2$task$score", "task"});
+    p.functions[0].code[0] = {Op::Int, {}, 0, -1, -1, 1, {}};
+    p.functions[0].code.insert(p.functions[0].code.begin() + 1, {Op::New, {}, 2, -1, -1, 1, {0}});
+    p.functions[0].code.insert(p.functions[0].code.begin() + 4,
+                               {{Op::Int, {}, 0, -1, -1, 0, {}}, {Op::Set, {}, 2, 0, -1, 0, {}}});
+    p.functions.push_back({"$frame2$task$score.resume",
+                           "Int",
+                           1,
+                           {{"$frame2$task$score", "self"}, {"Int", "value"}},
+                           {{Op::Int, {}, 1, -1, -1, 1, {}}, {Op::Return, {}, 1, -1, -1, 0, {}}},
+                           {}});
+    auto edited = p;
+    edited.functions[2].code[0].imm = 7;
+    edited.functions[3].code[0].imm = 7;
+    const auto run = watched(p, [&](int frame) -> std::optional<Program> {
+        if (frame == 1) return edited;
+        if (frame == 3) pause();
+        return std::nullopt;
+    });
+    require(run.result == 7 &&
+                occurrences(run.log, "coroutine score is suspended, will retry") == 1 &&
+                occurrences(run.log, "reloaded at frame boundary") == 1,
+            "suspended coroutine reload was not retried");
+}
+void rejectedReload() {
+    const auto original = retrySample();
+    auto rejected = [&](const char* reason, auto edit) {
+        auto changed = original;
+        changed.functions[2].code[0].imm = 10;
+        edit(changed);
+        const auto run = watched(original, [&](int frame) -> std::optional<Program> {
+            if (frame == 1) return changed;
+            if (frame == 4) pause();
+            return std::nullopt;
+        });
+        require(run.result == 1 && !occurrences(run.log, "reloaded") &&
+                    occurrences(run.log, "keeping current code: " + std::string(reason) +
+                                             ", restart required") == 1,
+                reason);
+    };
+    rejected("class Hero changed layout",
+             [](Program& p) { p.classes[0].fields.push_back({"Int", "armor"}); });
+    rejected("class Enemy was added", [](Program& p) { p.classes.push_back({"Enemy", -1, {}, {}}); });
+    rejected("function bonus was added", [](Program& p) {
+        p.functions.push_back(p.functions[2]);
+        p.functions.back().name = "bonus";
+    });
+    rejected("function score changed signature", [](Program& p) {
+        p.functions[0].code[6] = {Op::Call, {}, 0, -1, -1, 2, {0}};
+        p.functions[2].params = 1;
+    });
+    rejected("source file list changed", [](Program& p) { p.files.push_back("enemy.rook"); });
 }
 void frames() {
     CvContext ctx;
@@ -953,6 +1113,12 @@ int main(int argc, char** argv) {
             platform();
         else if (name == "reload")
             nestedReload();
+        else if (name == "reload_retry")
+            retriedReload();
+        else if (name == "reload_suspended")
+            suspendedReload();
+        else if (name == "reload_rejected")
+            rejectedReload();
         else if (name == "copy")
             recordCopy();
         else if (name == "heap")
