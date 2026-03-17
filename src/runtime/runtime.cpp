@@ -451,6 +451,12 @@ CvValue cv_div(CvValue a, CvValue b) {
 CvValue cv_mod(CvValue a, CvValue b) {
     return detail::remainder(a, b);
 }
+CvValue cv_shl(CvValue a, CvValue b) {
+    return detail::shiftLeft(a, b);
+}
+CvValue cv_shr(CvValue a, CvValue b) {
+    return detail::shiftRight(a, b);
+}
 CvValue cv_fdiv(CvValue a, CvValue b) {
     if (!b.f) throw std::runtime_error("division by zero");
     return cv_float(a.f / b.f);
