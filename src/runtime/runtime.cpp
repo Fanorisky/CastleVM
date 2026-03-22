@@ -465,14 +465,18 @@ CvValue cv_fdiv32(CvValue a, CvValue b) {
     if (!b.f32) throw std::runtime_error("division by zero");
     return cv_float32(a.f32 / b.f32);
 }
-CvValue cv_external(CvContext* c, const char* name, CvTag result, const CvValue* args, int count) {
+const Binding& rook::detail::binding(CvContext* c, const char* name) {
     auto it = c->bindings.find(name);
     if (it == c->bindings.end() && c->platform) {
         if (auto callback = c->platform->resolve(name))
             it = c->bindings.emplace(name, Binding{callback, nullptr}).first;
     }
     if (it == c->bindings.end()) throw std::runtime_error("unbound native function: "s + name);
-    auto binding = it->second;
+    return it->second;
+}
+CvValue rook::detail::invoke(CvContext* c, const Binding& source, const char* name, CvTag result,
+                             const CvValue* args, int count) {
+    const auto target = source;
     if (c->inNative && c->plugins && std::string_view(name).starts_with(plugin::prefix))
         throw std::runtime_error("cannot reenter a plugin from a native callback");
     struct Restore {
@@ -481,9 +485,12 @@ CvValue cv_external(CvContext* c, const char* name, CvTag result, const CvValue*
         ~Restore() { ctx->inNative = previous; }
     } restore{c, c->inNative};
     c->inNative = true;
-    auto v = binding.callback(c, args, count, binding.data);
+    auto v = target.callback(c, args, count, target.data);
     if (v.tag != result) throw std::runtime_error("bad native return type: "s + name);
     return v;
+}
+CvValue cv_external(CvContext* c, const char* name, CvTag result, const CvValue* args, int count) {
+    return detail::invoke(c, detail::binding(c, name), name, result, args, count);
 }
 CvValue cv_builtin(CvContext* c, int op, const CvValue* a) {
     switch (op) {

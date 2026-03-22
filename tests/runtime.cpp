@@ -430,6 +430,49 @@ void recordCopy() {
     copy.code[2].args = {1, 1};
     require(p.recordCopy(copy) < 0 && VM(p).run() == 42, "overwritten field misidentified as copy");
 }
+// Paired instructions and pauses of the interpreter loop must not change results, instruction
+// counts or error locations. A profiled run executes every instruction on its own.
+void pairs() {
+    auto p = sample();
+    auto& main = p.functions[0];
+    main.regs = {{"Int", "i"},     {"Int", "end"}, {"Bool", "more"}, {"Int", "one"},
+                 {"Int", "total"}, {"[Int]", "values"}, {"Int", "x"}, {"Int", "y"}};
+    main.code = {{Op::Int, {}, 0, -1, -1, 0, {}},
+                 {Op::Int, {}, 4, -1, -1, 0, {}},
+                 {Op::Int, {}, 1, -1, -1, 50000, {}},
+                 {Op::LessI, {}, 2, 0, 1, 0, {}},
+                 {Op::Unless, {}, 2, -1, -1, 9, {}},
+                 {Op::Call, {}, 4, -1, -1, 1, {4, 0}},
+                 {Op::Int, {}, 3, -1, -1, 1, {}},
+                 {Op::AddI, {}, 0, 0, 3, 0, {}},
+                 {Op::Jump, {}, -1, -1, -1, 3, {}},
+                 {Op::Return, {}, 4, -1, -1, 0, {}}};
+    p.functions.push_back({"mix",
+                           "Int",
+                           2,
+                           {{"Int", "a"}, {"Int", "b"}, {"Int", "sum"}, {"Int", "m"}},
+                           {{Op::AddI, {}, 2, 0, 1, 0, {}},
+                            {Op::Int, {}, 3, -1, -1, 9973, {}},
+                            {Op::ModI, {}, 2, 2, 3, 0, {}},
+                            {Op::Return, {}, 2, -1, -1, 0, {}}},
+                           {}});
+    Options opts;
+    opts.profile = true;
+    VM fast(p), counted(p, opts);
+    const int expected = int(int64_t(49999) * 25000 % 9973);
+    require(fast.run() == expected && counted.run() == expected, "long loop result");
+    require(fast.context().ticks == counted.context().ticks, "paired instruction count");
+    main.code = {{Op::Int, {}, 0, -1, -1, 7, {}},
+                 {Op::Array, {}, 5, -1, -1, 0, {0}},
+                 {Op::Int, {}, 1, -1, -1, 0, {}},
+                 {Op::Load, {0, 3, 1}, 6, 5, 1, 0, {}},
+                 {Op::Load, {0, 4, 9}, 7, 5, 0, 0, {}},
+                 {Op::Return, {}, 6, -1, -1, 0, {}}};
+    reject([&] { VM(p).run(); }, "out of bounds for length 1\n  at main (example.rook:4:9)");
+    main.code[3] = {Op::Load, {0, 3, 1}, 6, 5, 0, 0, {}};
+    main.code[4] = {Op::Move, {0, 4, 9}, 7, 6, -1, 0, {}};
+    reject([&] { VM(p).run(); }, "at main (example.rook:3:1)");
+}
 void nestedReload() {
     auto p = sample();
     p.functions[0].code = {{Op::Call, {}, -1, -1, -1, 1, {}},
@@ -1119,6 +1162,8 @@ int main(int argc, char** argv) {
             suspendedReload();
         else if (name == "reload_rejected")
             rejectedReload();
+        else if (name == "pairs")
+            pairs();
         else if (name == "copy")
             recordCopy();
         else if (name == "heap")
