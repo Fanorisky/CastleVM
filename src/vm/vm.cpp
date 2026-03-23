@@ -777,7 +777,8 @@ template <bool observed> bool VM::resume(Position& at, CvValue& output) {
         }
     } catch (...) {
         if constexpr (!observed) {
-            publish();
+            // Native code may have left its own frame, with its own location, on the stack.
+            if (step->op != int(Op::External) && step->op != int(Op::Builtin)) publish();
             ctx.ticks += ticks;
         }
         throw;
