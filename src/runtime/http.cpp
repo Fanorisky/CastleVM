@@ -17,15 +17,26 @@ bool token(std::string_view text) {
                extra.find(c) != extra.npos;
     });
 }
+std::string encode(std::string start, const Strings& headers, const std::vector<uint8_t>& body,
+                   bool noLength, bool head) {
+    require(body.size() <= maxBody, "invalid HTTP message size");
+    start += headerFields(headers);
+    if (!noLength) start += "Content-Length: " + std::to_string(body.size()) + "\r\n";
+    start += "Connection: close\r\n\r\n";
+    require(start.size() <= maxHeaders, "HTTP headers too large");
+    if (!head && !noLength && !body.empty())
+        start.append(reinterpret_cast<const char*>(body.data()), body.size());
+    return start;
+}
+} // namespace
 std::string lower(std::string key) {
     for (char& c : key)
         if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
     return key;
 }
-std::string encode(std::string start, const Strings& headers, const std::vector<uint8_t>& body,
-                   bool noLength, bool head) {
-    require(body.size() <= maxBody && headers.size() <= 256 && !(headers.size() % 2),
-            "invalid HTTP message size");
+std::string headerFields(const Strings& headers) {
+    require(headers.size() <= 256 && !(headers.size() % 2), "invalid HTTP message size");
+    std::string text;
     for (size_t i = 0; i < headers.size(); i += 2) {
         auto key = lower(headers[i]);
         const auto& value = headers[i + 1];
@@ -36,16 +47,10 @@ std::string encode(std::string start, const Strings& headers, const std::vector<
         require(key != "host" && key != "content-length" && key != "transfer-encoding" &&
                     key != "connection" && key != "upgrade" && key != "expect" && key != "trailer",
                 "reserved HTTP header");
-        start += key + ": " + value + "\r\n";
+        text += key + ": " + value + "\r\n";
     }
-    if (!noLength) start += "Content-Length: " + std::to_string(body.size()) + "\r\n";
-    start += "Connection: close\r\n\r\n";
-    require(start.size() <= maxHeaders, "HTTP headers too large");
-    if (!head && !noLength && !body.empty())
-        start.append(reinterpret_cast<const char*>(body.data()), body.size());
-    return start;
+    return text;
 }
-} // namespace
 Url::Url(const std::string& url) : secure(url.starts_with("https://")), port(secure ? 443 : 80) {
     require(secure || url.starts_with("http://"), "HTTP URL must use http:// or https://");
     require(url.size() < maxHeaders && std::ranges::none_of(url,
@@ -92,7 +97,7 @@ std::string response(int64_t status, bool head, const Strings& headers,
                   status == 204 || status == 304, head);
 }
 
-Message::Message(bool server, bool isHead) : head(isHead) {
+Message::Message(bool server, bool isHead, bool upgraded) : head(isHead), upgrade(upgraded) {
     llhttp_settings_init(&settings);
     settings.on_url = [](llhttp_t* p, const char* s, size_t n) {
         self(p).target.append(s, n);
@@ -116,7 +121,7 @@ Message::Message(bool server, bool isHead) : head(isHead) {
         return 0;
     };
     settings.on_headers_complete = [](llhttp_t* p) {
-        if (p->upgrade || p->http_major != 1 || p->http_minor > 1) return -1;
+        if ((p->upgrade && !self(p).upgrade) || p->http_major != 1 || p->http_minor > 1) return -1;
         if (p->type == HTTP_REQUEST) {
             auto& m = self(p);
             int hosts = 0;
@@ -124,6 +129,10 @@ Message::Message(bool server, bool isHead) : head(isHead) {
                 if (m.headers[i] == "host" && (++hosts > 1 || m.headers[i + 1].empty())) return -1;
             }
             if (!hosts && p->http_minor) return -1;
+        }
+        if (self(p).upgrade) {
+            self(p).complete = true;
+            return int(HPE_PAUSED);
         }
         return self(p).head ? 1 : 0;
     };
