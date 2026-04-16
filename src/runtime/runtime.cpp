@@ -1,9 +1,9 @@
 #include "values.hpp"
 #include "network.hpp"
 #include "plugin.hpp"
+#include "threads.hpp"
 #include "rook/plugin_contract.hpp"
 #include "rook/host.hpp"
-#include <thread>
 #include <algorithm>
 #include <charconv>
 #include <cmath>
@@ -173,6 +173,7 @@ CvValue CvContext::allocate(CvTag tag) {
     return v;
 }
 void CvContext::collect(const CvValue* arguments, size_t count) {
+    detail::checkStopped(*this);
     const bool measure = options.profile;
     const auto started = measure ? std::chrono::steady_clock::now()
                                  : std::chrono::steady_clock::time_point{};
@@ -190,6 +191,7 @@ void CvContext::collect(const CvValue* arguments, size_t count) {
     for (auto& frame : stack)
         for (int i = 0; i < module.functions[frame.fn].registers; ++i)
             mark(frame.regs[i]);
+    mark(pinned);
     for (size_t i = 0; i < count; ++i)
         mark(arguments[i]);
     while (!work.empty()) {
@@ -202,6 +204,7 @@ void CvContext::collect(const CvValue* arguments, size_t count) {
     if (processes) detail::releaseProcesses(this, nullptr);
     if (network) detail::releaseHttp(this, nullptr);
     if (plugins) detail::collectPlugins(*this);
+    if (threads) detail::releaseThreads(this);
     auto expired = [](const auto& item) { return item.first && !item.first->marked; };
     if (!suspended.empty()) std::erase_if(suspended, expired);
     if (!awaiting.empty()) std::erase_if(awaiting, expired);
@@ -263,6 +266,9 @@ void CvContext::finish() {
               << " cancelled=" << metrics.cancelled << " queue_peak=" << metrics.queuePeak << '\n';
     std::cerr << "Castle HTTP: completed=" << metrics.httpCompleted << " errors=" << metrics.httpErrors
               << " latency_ms=" << metrics.httpMs << '\n';
+    if (metrics.workers || metrics.messages)
+        std::cerr << "Castle threads: started=" << metrics.workers
+                  << " messages=" << metrics.messages << '\n';
     std::cerr << "calls\tinstructions\tinclusive ms\tfunction\n";
     for (auto& [id, s] : stats)
         std::cerr << s.calls << "\t" << s.instructions << "\t" << s.seconds * 1000 << "\t"
@@ -274,6 +280,7 @@ int cv_stack_fits(const CvContext* ctx, size_t frames, size_t registers) {
 CvValue* cv_enter(CvContext* ctx, int fn, const CvValue* args) {
     auto& f = ctx->module.functions[fn];
     if (!ctx->canEnter(fn)) throw std::runtime_error("stack overflow");
+    detail::checkStopped(*ctx);
     Frame frame{fn, {}, ctx->registerCache.take(f.registers), {}};
     if (f.params) std::copy_n(args, f.params, frame.regs.get());
     std::fill_n(frame.regs.get() + f.params, f.registers - f.params, cv_void());
@@ -466,6 +473,8 @@ CvValue cv_fdiv32(CvValue a, CvValue b) {
     return cv_float32(a.f32 / b.f32);
 }
 const Binding& rook::detail::binding(CvContext* c, const char* name) {
+    if (c->stopping)
+        throw std::runtime_error("native functions need the main thread: "s + name);
     auto it = c->bindings.find(name);
     if (it == c->bindings.end() && c->platform) {
         if (auto callback = c->platform->resolve(name))
@@ -495,7 +504,12 @@ CvValue cv_external(CvContext* c, const char* name, CvTag result, const CvValue*
 CvValue cv_builtin(CvContext* c, int op, const CvValue* a) {
     switch (op) {
     case CV_Print:
-        std::cout << display(*c, a[0]) << '\n';
+        if (c->threads) {
+            static std::mutex output;
+            std::lock_guard lock(output);
+            std::cout << display(*c, a[0]) << '\n';
+        } else
+            std::cout << display(*c, a[0]) << '\n';
         break;
     case CV_Str:
         return stringValue(c, display(*c, a[0]));
@@ -571,7 +585,7 @@ CvValue cv_builtin(CvContext* c, int op, const CvValue* a) {
     case CV_StdTaskIdle:
         if (c->waitingForIO) {
             c->waitingForIO = false;
-            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            detail::waitForEvent(*c);
         }
         break;
     case CV_Collect:
@@ -594,6 +608,10 @@ CvValue cv_builtin(CvContext* c, int op, const CvValue* a) {
         }
         if (op >= CV_StdArgs && op <= CV_StdBytesFromRawString)
             return detail::applicationBuiltin(c, CvBuiltin(op), a);
+        if (op >= CV_StdThreadCores && op <= CV_StdChannelClose)
+            return detail::threadBuiltin(c, CvBuiltin(op), a);
+        if (c->stopping)
+            throw std::runtime_error("window, input and audio functions need the main thread");
         if (!c->platform) {
             auto factory = c->options.platformFactory;
             c->platform = factory ? factory(c->options) : makePlatform(c->options);
@@ -614,6 +632,7 @@ int cv_start(int argc, char** argv, const CvModule* m, CvCode main, CvSetup setu
         setup(&ctx);
         detail::startPlugins(ctx);
         auto result = main(&ctx, nullptr);
+        detail::stopThreads(ctx);
         ctx.finish();
         return result.tag == CV_INT ? int(result.i) : 0;
     } catch (const std::exception& ex) {
