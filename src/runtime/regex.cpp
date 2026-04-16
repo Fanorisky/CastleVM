@@ -9,7 +9,7 @@
 namespace rook::regex {
 namespace {
 constexpr size_t npos = std::string_view::npos;
-constexpr size_t maxCode = 20000, maxSlots = 1 << 20;
+constexpr size_t maxCode = 20000, maxVisits = 200000, maxSlots = 1 << 20;
 constexpr int maxRepeat = 1000, maxDepth = 200, maxGroups = 100;
 constexpr char32_t lastCode = 0x10ffff;
 
@@ -330,6 +330,7 @@ class Parser {
 
 class Emitter {
     Pattern& out;
+    size_t visits = 0;
     uint32_t emit(Instruction i) {
         if (out.code.size() >= maxCode) throw Error("pattern is too large");
         out.code.push_back(i);
@@ -345,6 +346,8 @@ class Emitter {
   public:
     explicit Emitter(Pattern& pattern) : out(pattern) {}
     void node(const Node& n) {
+        // Repeating an empty group emits nothing, so the code limit misses it.
+        if (++visits > maxVisits) throw Error("pattern is too large");
         switch (n.kind) {
         case Node::Empty: break;
         case Node::Char: emit({Instruction::Char, n.value}); break;
@@ -547,7 +550,7 @@ std::shared_ptr<const Pattern> pattern(CvContext* ctx, const std::string& source
                                        const std::string& flags) {
     if (!ctx->regexes) ctx->regexes = std::make_shared<RegexCache>();
     auto& cache = ctx->regexes->patterns;
-    const auto key = flags + "/" + source;
+    const auto key = std::to_string(flags.size()) + ":" + flags + source;
     if (auto it = cache.find(key); it != cache.end()) return it->second;
     auto compiled = std::make_shared<const Pattern>(source, flags);
     if (cache.size() >= 64) cache.clear();
@@ -562,7 +565,7 @@ void each(const Pattern& pattern, const std::string& text, int64_t limit, Visit 
     Captures match;
     for (size_t at = 0; at <= text.size() && matcher.find(at, match);) {
         visit(match);
-        if (limit && !--limit) break;
+        if (limit > 0 && !--limit) break;
         at = match[1];
         if (match[0] == match[1]) at += at < text.size() ? utf8Width(text, at) : 1;
     }
