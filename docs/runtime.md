@@ -15,7 +15,7 @@ A `rook::Program` contains typed registers, bytecode, and the metadata needed fo
 | RBC 5 | Yes | No | Application standard-library builtins |
 | RBC 6 | Yes | No | Managed Bytes values and process/file byte APIs |
 | RBC 7 | Yes | No | Task operations, nonblocking process and HTTP I/O, and TLS |
-| RBC 8 | Yes | Yes | Bitwise and shift instructions for `Int`, worker threads and channels |
+| RBC 8 | Yes | Yes | Bitwise and shift instructions for `Int`, and builtins for regular expressions, TCP, WebSocket, worker threads, and channels |
 
 `rook::load` verifies the input and records the file version in `Program::inputVersion`. The disassembler shows that version. Saving a loaded program writes the latest format and keeps its instructions.
 
@@ -144,6 +144,10 @@ task terminates and reaps its child. The collector also releases I/O owned
 by unreachable tasks. A host that retains a handle across allocations must
 keep it in a live VM register or a managed object reachable from one.
 
+TCP and WebSocket handles are also closed by the next collection after their
+last managed reference disappears. A task owns a client connection only until
+it opens, so finishing or cancelling a later task keeps the connection.
+
 With `--profile`, the task report gives inclusive resume count and time,
 wall time spent awaiting children, cancellations, and the peak number of
 suspended frames. HTTP counts completed client requests and server replies
@@ -152,7 +156,7 @@ counts managed allocations including reused slots, GC cycles, reclaimed
 objects, and total collection time. The existing per-function report includes
 the async source function in generated resume names.
 
-When a process start, process poll or HTTP operation returns an error,
+When a process start, process poll, HTTP, TCP or WebSocket operation returns an error,
 `--profile` prints the operation and call stack before delivering the
 ordinary error result. Async resume frames show the original function
 name and source position. These events omit argument values and message

@@ -14,6 +14,8 @@
 - Start child processes one at a time across threads, so that a child does not inherit another child's pipes.
 - Run bytecode 20 to 25% faster on desktop, Android and WebAssembly. Calls stay in one interpreter loop, frequent instruction pairs run together and native functions are looked up once.
 - Add bitwise and shift instructions for `Int`. The writer emits RBC 8 and the loader accepts RBC 1 through 8. A shift count outside 0 to 63 raises an error.
+- Add builtins for linear-time regular expressions, TCP streams with optional TLS, and WebSocket connections. They need RBC 8.
+- Give process-wide unique IDs to network handles, send small packets without delay, and keep a listener open when a peer leaves before being accepted.
 - Count `String.length` and `substring` in Unicode scalar values.
 - Read environment variables as UTF-8 on Windows, including characters outside the ANSI code page.
 - Keep a hot reload that is blocked by an active function or suspended coroutine and retry it at later frames. Rejection messages name the declaration that blocked the reload.

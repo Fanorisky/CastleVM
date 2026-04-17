@@ -21,6 +21,7 @@
 #include <fcntl.h>
 #include <netdb.h>
 #include <netinet/in.h>
+#include <netinet/tcp.h>
 #include <poll.h>
 #include <sys/socket.h>
 #include <unistd.h>
@@ -35,6 +36,7 @@ namespace {
 #if defined(_WIN32)
 using Handle = SOCKET;
 constexpr Handle invalidHandle = INVALID_SOCKET;
+constexpr int abortedCode = WSAECONNRESET;
 
 void startup() {
     static std::once_flag once;
@@ -68,6 +70,7 @@ std::intptr_t stored(Handle handle) { return std::intptr_t(handle); }
 #else
 using Handle = int;
 constexpr Handle invalidHandle = -1;
+constexpr int abortedCode = ECONNABORTED;
 
 void startup() {}
 int lastError() { return errno; }
@@ -153,6 +156,10 @@ void Socket::configure(std::intptr_t descriptor) {
     if (fcntl(handle, F_SETFD, FD_CLOEXEC) < 0 || fcntl(handle, F_SETFL, O_NONBLOCK) < 0)
         fail("configure socket");
 #endif
+    // Small messages must not wait for the previous acknowledgement.
+    int immediate = 1;
+    setsockopt(handle, IPPROTO_TCP, TCP_NODELAY, reinterpret_cast<const char*>(&immediate),
+               sizeof immediate);
 #ifdef SO_NOSIGPIPE
     int one = 1;
     if (setsockopt(handle, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof one)) fail("SO_NOSIGPIPE");
@@ -165,10 +172,12 @@ int Socket::listen(const std::string& host, int port) {
     auto* raw = reinterpret_cast<sockaddr*>(&address->data);
     configure(stored(::socket(raw->sa_family, SOCK_STREAM, 0)));
     Handle handle = native(fd);
+#if !defined(_WIN32)
+    // On Windows this option would let two programs share the port.
     int one = 1;
-    if (setsockopt(handle, SOL_SOCKET, SO_REUSEADDR, reinterpret_cast<const char*>(&one),
-                   sizeof one) != 0 ||
-        ::bind(handle, raw, address->length) || ::listen(handle, 128) ||
+    if (setsockopt(handle, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one)) fail("listen");
+#endif
+    if (::bind(handle, raw, address->length) || ::listen(handle, 128) ||
         getsockname(handle, raw, &address->length))
         fail("listen");
     return ntohs(raw->sa_family == AF_INET ? reinterpret_cast<sockaddr_in*>(raw)->sin_port
@@ -176,9 +185,29 @@ int Socket::listen(const std::string& host, int port) {
 }
 bool Socket::accept(Socket& peer) {
     Handle client = ::accept(native(fd), nullptr, nullptr);
-    if (client == invalidHandle && pending()) return false;
+    // A peer that left before being accepted must not stop the listener.
+    if (client == invalidHandle && (pending() || lastError() == abortedCode)) return false;
     peer.configure(stored(client));
     return true;
+}
+std::string Socket::peer() const {
+    sockaddr_storage data{};
+    socklen_t length = sizeof data;
+    char host[128], port[16];
+    auto* raw = reinterpret_cast<sockaddr*>(&data);
+    if (getpeername(native(fd), raw, &length) ||
+        getnameinfo(raw, length, host, sizeof host, port, sizeof port,
+                    NI_NUMERICHOST | NI_NUMERICSERV))
+        return {};
+    return data.ss_family == AF_INET6 ? "[" + std::string(host) + "]:" + port
+                                      : std::string(host) + ":" + port;
+}
+void Socket::finish() {
+#if defined(_WIN32)
+    ::shutdown(native(fd), SD_SEND);
+#else
+    ::shutdown(native(fd), SHUT_WR);
+#endif
 }
 Socket::State Socket::connect(const Address& address) {
     configure(stored(::socket(address.data.ss_family, SOCK_STREAM, 0)));
