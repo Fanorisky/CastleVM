@@ -15,7 +15,7 @@ A `rook::Program` contains typed registers, bytecode, and the metadata needed fo
 | RBC 5 | Yes | No | Application standard-library builtins |
 | RBC 6 | Yes | No | Managed Bytes values and process/file byte APIs |
 | RBC 7 | Yes | No | Task operations, nonblocking process and HTTP I/O, and TLS |
-| RBC 8 | Yes | Yes | Bitwise and shift instructions for `Int`, and builtins for regular expressions, TCP, and WebSocket |
+| RBC 8 | Yes | Yes | Bitwise and shift instructions for `Int`, and builtins for regular expressions, TCP, WebSocket, worker threads, and channels |
 
 `rook::load` verifies the input and records the file version in `Program::inputVersion`. The disassembler shows that version. Saving a loaded program writes the latest format and keeps its instructions.
 
@@ -67,6 +67,14 @@ Generated native code can reserve an untraced buffer for numeric records in the 
 A closure holds its captured bindings in an object. Mutable captures use shared heap cells. A suspended coroutine keeps the registers needed to resume.
 
 A frame-boundary reload needs matching files, declarations, class layouts and signatures. Any change to these requires a restart. If the changed code belongs to an active function or a suspended coroutine, the VM keeps the new program and retries at later frames, at most every 250 ms. A newer program replaces the waiting one, and a failed compile discards it. A function that never returns, such as the main loop, cannot be replaced while it runs.
+
+## Worker threads
+
+A context and its heap belong to one thread. `__rook_thread_start` copies its argument and everything reachable from it into a new context, then calls the first method of the object there. When the method returns, `__rook_thread_poll` copies the first field back. The verifier checks the shape of the class. A channel is bound to a managed object, and a copy of that object in another context refers to the same channel. Received messages must have the class the receiver expects.
+
+Workers of a VM share its verified program, which never changes. After a hot reload, running workers finish on the previous program. A worker cannot call host bindings, plugins or the platform, and plugin handles, running worker handles and suspended coroutines cannot be copied. Each worker has its own instruction limit. Profiling covers the main thread and counts workers and messages.
+
+A program can run 256 workers at a time, each with an 8 MiB stack. When a context ends it stops and joins its workers. Bytecode looks for a stop request at least every 20,000 jumps and returns. Compiled code looks on calls, on collections, and in loops that contain a loop or a call. Without thread support, as in WebAssembly builds without pthreads, a worker runs to completion when it starts and an operation that would block raises an error.
 
 ## Application options
 

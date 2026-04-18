@@ -2,7 +2,9 @@
 #include "rook/castle.h"
 #include "rook/program.hpp"
 #include <array>
+#include <atomic>
 #include <chrono>
+#include <functional>
 #include <map>
 #include <memory>
 #include <string_view>
@@ -12,6 +14,7 @@
 namespace rook {
 struct Platform;
 struct Network;
+struct Threads;
 struct ProcessRegistry;
 struct RegexCache;
 struct Streams;
@@ -25,6 +28,7 @@ struct RuntimeMetrics {
     uint64_t allocations = 0, collections = 0, reclaimed = 0;
     uint64_t resumes = 0, awaits = 0, cancelled = 0, queuePeak = 0;
     uint64_t httpCompleted = 0, httpErrors = 0;
+    uint64_t workers = 0, messages = 0;
     double gcMs = 0, resumeMs = 0, awaitMs = 0, httpMs = 0;
 };
 struct Options {
@@ -119,6 +123,12 @@ struct Platform {
     virtual const void* capability(std::string_view, uint32_t) { return nullptr; }
     virtual void finish() = 0;
 };
+// Runs one call of the same module on another thread, in a context of its own.
+struct Worker {
+    virtual ~Worker() = default;
+    virtual CvContext& context() = 0;
+    virtual void call(int function, const CvValue* args) = 0;
+};
 std::unique_ptr<Platform> makePlatform(const Options& opts);
 std::string display(const CvContext&, CvValue);
 CvTag tagFor(const std::string& type);
@@ -152,6 +162,10 @@ struct CvContext {
     bool inNative = false;
     std::map<std::string, std::string> pluginRequirements;
     std::shared_ptr<rook::PluginRegistry> plugins;
+    // Called on the starting thread. A worker context has a stop flag.
+    std::function<std::unique_ptr<rook::Worker>(const rook::Options&)> makeWorker;
+    const std::atomic<int>* stopping = nullptr;
+    CvValue pinned = cv_void(); // An extra GC root.
     bool stackFits(size_t frames, size_t registers) const {
         return frames <= 256 && stack.size() <= 256 - frames && registers <= 4194304 &&
                slots <= 4194304 - registers;
@@ -170,4 +184,6 @@ struct CvContext {
     void collect(const CvValue* arguments = nullptr, size_t count = 0);
     std::string trace() const;
     void finish();
+    // Declared last, so that destruction joins the workers first.
+    std::shared_ptr<rook::Threads> threads;
 };
