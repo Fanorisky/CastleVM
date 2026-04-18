@@ -10,6 +10,8 @@
 
 ## Unreleased
 
+- Run bytecode and compiled Rook on worker threads. Every worker has its own context and heap, and messages between them are copied. Compiled programs register their code with `cv_threads`.
+- Start child processes one at a time across threads, so that a child does not inherit another child's pipes.
 - Run bytecode 20 to 25% faster on desktop, Android and WebAssembly. Calls stay in one interpreter loop, frequent instruction pairs run together and native functions are looked up once.
 - Add bitwise and shift instructions for `Int`. The writer emits RBC 8 and the loader accepts RBC 1 through 8. A shift count outside 0 to 63 raises an error.
 - Add builtins for linear-time regular expressions, TCP streams with optional TLS, and WebSocket connections. They need RBC 8.

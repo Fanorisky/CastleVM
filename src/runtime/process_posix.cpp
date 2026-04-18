@@ -1,5 +1,6 @@
 #include "network.hpp"
 #include "rook/host.hpp"
+#include "threads.hpp"
 #include "values.hpp"
 #include <cerrno>
 #include <cstring>
@@ -34,7 +35,6 @@ struct ProcessState {
 
 struct ProcessRegistry {
     std::unordered_map<std::string, std::unique_ptr<ProcessState>> running;
-    uint64_t nextId = 1;
 };
 } // namespace rook
 
@@ -48,6 +48,11 @@ void releaseProcesses(CvContext* ctx, HeapObject* task) {
 }
 
 namespace {
+// Unique across threads, so a copied handle never names another process.
+std::string nextProcess() {
+    static std::atomic<uint64_t> next = 0;
+    return std::to_string(++next);
+}
 std::string rawString(const std::vector<uint8_t>& bytes) {
     if (bytes.empty()) return {};
     return {reinterpret_cast<const char*>(bytes.data()), bytes.size()};
@@ -118,6 +123,7 @@ CvValue runProcess(CvContext* ctx, const CvValue* args) {
         argv.push_back(argument.data());
     argv.push_back(nullptr);
 
+    std::unique_lock launching(processLaunch());
     int stdoutPipe[2], stderrPipe[2];
     if (::pipe(stdoutPipe) != 0)
         return resultArray(ctx, false,
@@ -155,6 +161,7 @@ CvValue runProcess(CvContext* ctx, const CvValue* args) {
         return resultArray(ctx, false, "cannot launch " + executable + ": " + std::strerror(error));
     stdoutWrite.close();
     stderrWrite.close();
+    launching.unlock();
     if (!setNonblocking(stdoutRead.get()) || !setNonblocking(stderrRead.get())) {
         (void)::kill(child, SIGKILL);
         int ignored;
@@ -224,10 +231,11 @@ CvValue startProcess(CvContext* ctx, const CvValue* args) {
 
     if (!ctx->processes) ctx->processes = std::make_shared<ProcessRegistry>();
     auto& registry = *ctx->processes;
-    auto handle = std::to_string(registry.nextId++);
+    auto handle = nextProcess();
     auto process = std::make_unique<ProcessState>();
     registry.running.reserve(registry.running.size() + 1);
 
+    std::unique_lock launching(processLaunch());
     int stdoutPipe[2], stderrPipe[2];
     if (::pipe(stdoutPipe) != 0)
         return resultArray(ctx, false,
@@ -265,6 +273,7 @@ CvValue startProcess(CvContext* ctx, const CvValue* args) {
         return resultArray(ctx, false, "cannot launch " + executable + ": " + std::strerror(error));
     stdoutWrite.close();
     stderrWrite.close();
+    launching.unlock();
     if (!setNonblocking(stdoutRead.get()) || !setNonblocking(stderrRead.get())) {
         (void)::kill(child, SIGKILL);
         int ignored;

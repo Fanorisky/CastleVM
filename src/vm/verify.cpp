@@ -307,6 +307,15 @@ struct Verifier {
             check(b.params.size() == i.args.size(), "wrong builtin arity");
             for (size_t j = 0; j < i.args.size(); ++j)
                 read(i.args[j], b.params[j]);
+            if (i.imm == CV_StdThreadStart) {
+                // The runtime calls the first method and returns the first field.
+                const int id = p.classId(f.regs[i.args[0]].type);
+                check(id >= 0 && !p.classes[id].abstract && !p.classes[id].fields.empty() &&
+                          !p.classes[id].methods.empty(),
+                      "invalid worker class");
+                auto& entry = p.functions[p.classes[id].methods[0]];
+                check(entry.params == 1 && entry.result == "Void", "invalid worker method");
+            }
             write(b.result);
             break;
         }
