@@ -1,5 +1,5 @@
 name: CastleVM
-on: [push, pull_request]
+on: [push, pull_request, workflow_dispatch]
 permissions:
   contents: read
 jobs:
@@ -25,7 +25,9 @@ jobs:
           -DCMAKE_BUILD_TYPE=${{ matrix.config }} -DCASTLEVM_SANITIZE=${{ matrix.sanitize }}
       - run: cmake --build build -j 2
       - run: ctest --test-dir build --output-on-failure -j 2
+  # Hosted macOS runners are scarce, so start this job by hand.
   macos:
+    if: github.event_name == 'workflow_dispatch'
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
