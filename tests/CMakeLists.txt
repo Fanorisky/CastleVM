@@ -7,7 +7,7 @@ add_test(NAME embed_c COMMAND castle_host "${sample}")
 set_tests_properties(execute embed_c PROPERTIES
     FIXTURES_REQUIRED bytecode PASS_REGULAR_EXPRESSION "Hello from CastleVM!")
 add_test(NAME version COMMAND castlevm --version)
-set_tests_properties(version PROPERTIES PASS_REGULAR_EXPRESSION "CastleVM ${PROJECT_VERSION} / RBC 8")
+set_tests_properties(version PROPERTIES PASS_REGULAR_EXPRESSION "CastleVM ${PROJECT_VERSION} / RBC 9")
 add_test(NAME profile COMMAND castlevm "${sample}" --profile)
 set_tests_properties(profile PROPERTIES FIXTURES_REQUIRED bytecode
     PASS_REGULAR_EXPRESSION "Castle profile: 3 instructions")
@@ -30,7 +30,7 @@ target_compile_features(process_probe PRIVATE c_std_11)
 add_executable(castle_tests runtime.cpp)
 target_link_libraries(castle_tests PRIVATE CastleVM::castle)
 add_dependencies(castle_tests process_probe)
-foreach(test codec bitwise versions float32 host platform reload reload_retry reload_suspended reload_rejected copy pairs native_frame heap buffers frames gcprofile stdlib network streams listener handles threads)
+foreach(test codec bitwise versions float32 host platform reload reload_retry reload_suspended reload_rejected copy pairs native_frame heap buffers frames gcprofile stdlib library network streams listener handles threads)
     add_test(NAME runtime_${test} COMMAND castle_tests ${test})
 endforeach()
 

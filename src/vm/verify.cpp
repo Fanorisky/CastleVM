@@ -303,6 +303,7 @@ struct Verifier {
             check(p.inputVersion >= 7 || i.imm < CV_StdProcessStart,
                   "asynchronous process builtins require RBC 7");
             check(p.inputVersion >= 8 || i.imm <= CV_StdTaskIdle, "builtin requires RBC 8");
+            check(p.inputVersion >= 9 || i.imm < CV_StdHash, "builtin requires RBC 9");
             auto& b = builtins()[i.imm];
             check(b.params.size() == i.args.size(), "wrong builtin arity");
             for (size_t j = 0; j < i.args.size(); ++j)
