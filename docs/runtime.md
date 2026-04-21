@@ -51,7 +51,7 @@ A C host reads `CV_FLOAT` from `CvValue.f` and `CV_FLOAT32` from `CvValue.f32`. 
 
 The [verifier](../src/vm/verify.cpp) checks function signatures, class layouts, method tables, register types, branch targets, and definite initialization across reachable control flow. The decoder limits individual tables and accounts for up to 128 MiB of decoded data. These checks do not bound all runtime allocations or the cost of native code. Only run programs and host bindings you trust.
 
-A VM permits 256 active frames and 4,194,304 live register slots across the stack. `--limit N` counts VM instructions. It cannot interrupt a long-running host callback. `--profile` reports inclusive time, which includes nested calls and frame waits. It also prints one `Castle GC event` line per collection with heap size before and after, reclaimed object count, and pause duration, followed by the final live heap size. These lines are emitted only in profile mode; a report parser can compute collection totals, high-water heap size, and pause percentiles from the event stream. The reported `pause_ms` ends before its stderr event line is serialized, while function-inclusive profile timings include that logging I/O. Use bounded profile runs and calculate pause percentiles from event lines separately.
+A VM permits 4,096 active frames, or the number in `Options::maxFrames`, and 4,194,304 live register slots across the stack. `--limit N` counts VM instructions. It cannot interrupt a long-running host callback. `--profile` reports inclusive time, which includes nested calls and frame waits. It also prints one `Castle GC event` line per collection with heap size before and after, reclaimed object count, and pause duration, followed by the final live heap size. These lines are emitted only in profile mode; a report parser can compute collection totals, high-water heap size, and pause percentiles from the event stream. The reported `pause_ms` ends before its stderr event line is serialized, while function-inclusive profile timings include that logging I/O. Use bounded profile runs and calculate pause percentiles from event lines separately.
 
 ## Memory and ownership
 
@@ -59,9 +59,11 @@ Each VM owns its stack, heap, registered callbacks, and optional platform. The s
 
 A returned frame may leave a reusable register block. The VM caches two blocks per size, with exact sizes through 32 registers and multiples of 16 through 256. Larger frames release their blocks on return. A new frame initializes every live slot before execution. Calls with up to eight arguments can use local argument storage. Larger calls use a growable argument array.
 
-A collection can retain storage for up to 256 reclaimed small objects. The collector clears references, text and class metadata first. Reclaimed storage is excluded from the managed object count. The scratch space used for marking is reused across collections, with a retention limit of 4,096 pointers.
+A collection starts when the object count has doubled since the previous one, or when the text and byte data allocated since then exceeds both 32 MiB and the size of the live data. The storage of small unreachable objects goes to a list. Later allocations clear and reuse it, or free it a few objects at a time. Reclaimed storage is excluded from the managed object count. The scratch space used for marking is reused across collections, with a retention limit of 4,096 pointers.
 
 `Bytes` is a managed mutable sequence of 8-bit values. The C ABI exposes its data and size through `cv_bytes_data` and `cv_bytes_size`. The data pointer is read-only and remains valid while the Bytes object is alive.
+
+Compiled functions also use the machine stack. Past 256 frames, each call checks the remaining space and raises a stack overflow with 192 KiB to spare. WebAssembly builds of compiled code stop at 1,024 frames.
 
 Generated native code can reserve an untraced buffer for numeric records in the current frame. Its first reservation is limited to 1 MiB for supported layouts. Further growth copies the initialized records into a larger buffer. Pointers into the old storage become invalid on growth. Returning from the frame releases every buffer it owns.
 

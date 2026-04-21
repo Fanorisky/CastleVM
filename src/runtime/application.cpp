@@ -65,7 +65,7 @@ CvValue stringArray(CvContext* ctx, std::span<const std::string> values) {
         bool previous;
         ~Restore() { ctx->inNative = previous; }
     } restore{ctx, ctx->inNative};
-    if (!ctx->inNative && ctx->heap.size() >= ctx->threshold) ctx->collect();
+    if (!ctx->inNative && ctx->needsCollection()) ctx->collect();
     ctx->inNative = true;
     std::vector<CvValue> items;
     items.reserve(values.size());

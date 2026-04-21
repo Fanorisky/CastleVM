@@ -412,7 +412,7 @@ CvValue Export::invoke(CvContext* ctx, const CvValue* args, int count, void* use
         values[i] = encode(instance, args[i], fn.params[i]);
     // A C host may pass a temporary outside the VM register file. Trace it
     // only after checking handle ownership and before calling the plugin.
-    if (ctx->heap.size() >= ctx->threshold) ctx->collect(args, size_t(count));
+    if (ctx->needsCollection()) ctx->collect(args, size_t(count));
     RookPluginValueV1 result{};
     result.struct_size = sizeof(result);
     RookPluginErrorV1 error{};

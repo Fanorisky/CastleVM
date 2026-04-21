@@ -37,6 +37,7 @@ struct Options {
     Factory platformFactory = nullptr;
     bool headless = false, profile = false, debug = false;
     uint64_t limit = 0, frames = 0;
+    size_t maxFrames = 4096; // Nested calls before a stack overflow.
     size_t stringBudget = 0; // Total allocated string bytes, zero disables the limit.
     fs::path screenshot, input, assets;
     std::string renderer = "auto";
@@ -141,9 +142,9 @@ struct CvContext {
     rook::RegisterCache registerCache;
     std::vector<CvValue> scratch;
     std::vector<std::unique_ptr<rook::HeapObject>> heap;
-    // Reclaimed storage never participates in tracing or heapSize().
-    std::array<std::unique_ptr<rook::HeapObject>, 256> spareObjects{};
-    size_t spareCount = 0;
+    // Unreachable objects never participate in tracing or heapSize(). Allocation
+    // reuses or frees a few at a time, which keeps the pause of a collection short.
+    std::vector<std::unique_ptr<rook::HeapObject>> garbage;
     std::vector<rook::HeapObject*> markWork;
     std::map<int, rook::Stats> stats;
     std::unordered_map<std::string, rook::Binding, rook::BindingHash, std::equal_to<>> bindings;
@@ -158,6 +159,9 @@ struct CvContext {
     bool waitingForIO = false;
     uint64_t ticks = 0, rng = 1;
     size_t threshold = 256, slots = 0;
+    // Text and byte data allocated since the last collection.
+    size_t freshBytes = 0, byteThreshold = 32 * 1024 * 1024;
+    const char* stackLimit = nullptr;
     size_t stringBytes = 0;
     bool inNative = false;
     std::map<std::string, std::string> pluginRequirements;
@@ -167,7 +171,8 @@ struct CvContext {
     const std::atomic<int>* stopping = nullptr;
     CvValue pinned = cv_void(); // An extra GC root.
     bool stackFits(size_t frames, size_t registers) const {
-        return frames <= 256 && stack.size() <= 256 - frames && registers <= 4194304 &&
+        const size_t limit = options.maxFrames;
+        return frames <= limit && stack.size() <= limit - frames && registers <= 4194304 &&
                slots <= 4194304 - registers;
     }
     bool canEnter(int fn) const { return stackFits(1, module.functions[fn].registers); }
@@ -179,6 +184,9 @@ struct CvContext {
             throw std::runtime_error("instruction limit exceeded");
         if (options.profile) [[unlikely]]
             ++stats[frame.fn].instructions;
+    }
+    bool needsCollection() const {
+        return heap.size() >= threshold || freshBytes >= byteThreshold;
     }
     CvValue allocate(CvTag);
     void collect(const CvValue* arguments = nullptr, size_t count = 0);
