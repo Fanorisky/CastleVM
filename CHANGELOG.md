@@ -8,14 +8,14 @@
 - Add plugin-aware entry points for the C embedding API and keep the original
   `CvHost` layout. Validate native arguments through garbage collection.
 
-## 0.2.2 (unreleased)
+## 0.2.2
 
 - Add builtins for value hashing, text, math, directory listings, file copies, standard input, timers, SHA-256, HMAC, secure random bytes, Base64, and hexadecimal. They need RBC 9. The writer emits RBC 9 and the loader accepts RBC 1 through 9.
 - Allow 4,096 nested calls instead of 256, or another number with `Options::maxFrames`. Compiled code also checks the machine stack and reports a stack overflow before it ends. Long traces show the newest 24 and oldest 8 calls.
 - Connect to WebSocket servers with the browser's own client on WebAssembly, and yield to the page while a program waits.
 - Shorten garbage collection pauses to about a third by freeing unreachable objects during later allocations. Large texts and byte sequences now count toward the next collection, so programs that create many of them use less memory.
 
-## 0.2.1 (unreleased)
+## 0.2.1 (part of 0.2.2)
 
 - Run bytecode and compiled Rook on worker threads. Every worker has its own context and heap, and messages between them are copied. Compiled programs register their code with `cv_threads`.
 - Start child processes one at a time across threads, so that a child does not inherit another child's pipes.
