@@ -1,5 +1,7 @@
 name: CastleVM release
+# Run it by hand on main to draft a release. Publishing the draft creates the tag.
 on:
+  workflow_dispatch:
   push:
     tags:
       - 'v*'
@@ -14,23 +16,30 @@ jobs:
       - run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
       - run: cmake --build build -j 2
       - name: Check tag version
-        run: test "$(build/castlevm --version | awk '{print $2}')" = "${GITHUB_REF_NAME#v}"
+        run: |
+          tag="v$(build/castlevm --version | awk '{print $2}')"
+          if [[ $GITHUB_REF_TYPE == tag ]]; then
+            test "$tag" = "$GITHUB_REF_NAME"
+          else
+            test "$GITHUB_REF" = refs/heads/main
+          fi
+          echo "TAG=$tag" >> "$GITHUB_ENV"
       - run: ctest --test-dir build --output-on-failure -j 2
       - run: tools/package.sh build dist
       - name: Collect the release notes
         run: |
           # Versions that were never released on their own belong to this one.
-          awk -v version="${GITHUB_REF_NAME#v}" '
+          awk -v version="${TAG#v}" '
             /^## / { on = $2 == version || index($0, "(part of " version ")") } on' CHANGELOG.md > notes.md
           test -s notes.md
       - name: Create or update the draft release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          if draft=$(gh release view "$GITHUB_REF_NAME" --json isDraft --jq .isDraft 2>/dev/null); then
+          if draft=$(gh release view "$TAG" --json isDraft --jq .isDraft 2>/dev/null); then
             test "$draft" = true
-            gh release upload "$GITHUB_REF_NAME" --clobber dist/castlevm-*
+            gh release upload "$TAG" --clobber dist/castlevm-*
           else
-            gh release create "$GITHUB_REF_NAME" --draft --verify-tag \
-              --title "CastleVM ${GITHUB_REF_NAME#v}" --notes-file notes.md dist/castlevm-*
+            gh release create "$TAG" --draft --target "$GITHUB_SHA" \
+              --title "CastleVM ${TAG#v}" --notes-file notes.md dist/castlevm-*
           fi
