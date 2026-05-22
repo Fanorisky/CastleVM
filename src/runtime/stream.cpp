@@ -143,11 +143,11 @@ struct Streams {
 
 namespace detail {
 void releaseStreams(CvContext* ctx, HeapObject* task) {
-    auto abandoned = [&](const auto& item) { return item.handle && !item.handle->marked; };
+    auto abandoned = [&](const auto& item) { return item.handle && !ctx->heap.marked(item.handle); };
     auto& io = *ctx->streams;
     if (!task)
         for (auto& [id, stream] : io.streams)
-            if (stream->owner && !stream->owner->marked) stream->owner = nullptr;
+            if (stream->owner && !ctx->heap.marked(stream->owner)) stream->owner = nullptr;
     std::erase_if(io.streams, [&](const auto& entry) {
         return task ? entry.second->owner == task : abandoned(*entry.second);
     });
@@ -157,11 +157,11 @@ void releaseStreams(CvContext* ctx, HeapObject* task) {
 namespace {
 net::Strings strings(CvValue array) {
     net::Strings items;
-    for (auto value : object(array).values) items.push_back(object(value).text);
+    for (auto value : valuesOf(array)) items.push_back(textOf(value));
     return items;
 }
 std::string_view view(CvValue bytes) {
-    const auto& data = object(bytes).bytes;
+    const auto& data = bytesOf(bytes);
     return {reinterpret_cast<const char*>(data.data()), data.size()};
 }
 net::Strings add(Streams& io, std::unique_ptr<net::Stream> stream) {
@@ -184,13 +184,13 @@ net::Strings connect(CvContext* ctx, std::unique_ptr<net::Stream> stream, const 
 #ifdef __EMSCRIPTEN__
 net::Strings performInBrowser(CvContext* ctx, CvBuiltin op, const CvValue* args) {
     auto& io = *ctx->streams;
-    const auto& id = object(args[0]).text;
+    const auto& id = textOf(args[0]);
     if (op == CV_StdWsConnect) {
         if (io.streams.size() >= net::maxConnections)
             throw std::runtime_error("connection limit reached");
         auto stream = std::make_unique<net::Stream>();
         stream->browser = std::make_unique<net::BrowserSocket>(id, strings(args[1]),
-                                                               object(args[2]).text);
+                                                               textOf(args[2]));
         stream->owner = activeTask(ctx);
         return add(io, std::move(stream));
     }
@@ -223,7 +223,7 @@ net::Strings performInBrowser(CvContext* ctx, CvBuiltin op, const CvValue* args)
 #endif
 [[maybe_unused]] net::Strings perform(CvContext* ctx, CvBuiltin op, const CvValue* args) {
     auto& io = *ctx->streams;
-    const auto& id = object(args[0]).text;
+    const auto& id = textOf(args[0]);
     auto address = [&](int64_t port, int64_t lowest) {
         if (id.empty() || id.find('\0') != id.npos || port < lowest || port > 65535)
             throw std::runtime_error("invalid address");
@@ -231,7 +231,7 @@ net::Strings performInBrowser(CvContext* ctx, CvBuiltin op, const CvValue* args)
     };
     if (op == CV_StdTcpListen) {
         const int port = address(args[1].i, 0);
-        const auto &chain = object(args[2]).text, &key = object(args[3]).text;
+        const auto &chain = textOf(args[2]), &key = textOf(args[3]);
         auto handle = net::newHandle();
         auto& server = io.listeners[handle];
         try {
@@ -246,7 +246,7 @@ net::Strings performInBrowser(CvContext* ctx, CvBuiltin op, const CvValue* args)
     if (op == CV_StdTcpConnect) {
         const int port = address(args[1].i, 1);
         return connect(ctx, std::make_unique<net::Stream>(), id, port, args[2].i,
-                       object(args[3]).text);
+                       textOf(args[3]));
     }
     if (op == CV_StdWsConnect) {
         const bool secure = id.starts_with("wss://");
@@ -255,7 +255,7 @@ net::Strings performInBrowser(CvContext* ctx, CvBuiltin op, const CvValue* args)
         const net::Url url((secure ? "https://" : "http://") + id.substr(secure ? 6 : 5));
         auto stream = std::make_unique<net::Stream>();
         stream->socket = std::make_unique<net::WebSocket>(url, strings(args[1]), stream->output);
-        return connect(ctx, std::move(stream), url.host, url.port, secure, object(args[2]).text);
+        return connect(ctx, std::move(stream), url.host, url.port, secure, textOf(args[2]));
     }
     if (op == CV_StdTcpAccept) {
         auto it = io.listeners.find(id);
@@ -330,7 +330,7 @@ CvValue streamBuiltin(CvContext* ctx, CvBuiltin op, const CvValue* args) {
     if (!ctx->streams) ctx->streams = std::make_shared<Streams>();
     auto& io = *ctx->streams;
     if (op == CV_StdTcpClose) {
-        io.close(object(args[0]).text);
+        io.close(textOf(args[0]));
         return cv_void();
     }
     net::Strings result;
@@ -344,7 +344,7 @@ CvValue streamBuiltin(CvContext* ctx, CvBuiltin op, const CvValue* args) {
         // A failed transfer leaves the byte stream in an unknown state.
         if (op == CV_StdTcpRead || op == CV_StdTcpFlush || op == CV_StdWsHandshake ||
             op == CV_StdWsReceive)
-            io.close(object(args[0]).text);
+            io.close(textOf(args[0]));
         return resultArray(ctx, false,
                            std::string(op >= CV_StdWsConnect ? "WebSocket: " : "TCP: ") + e.what());
     }
@@ -356,7 +356,7 @@ CvValue streamBuiltin(CvContext* ctx, CvBuiltin op, const CvValue* args) {
     // As with HTTP, publish the weak reference once the handle String exists.
     try {
         auto reply = stringArray(ctx, result);
-        auto* handle = &object(item(reply, 1));
+        auto* handle = &object(field(reply, 1));
         if (listens) io.listeners.at(result[1]).handle = handle;
         else io.streams.at(result[1])->handle = handle;
         return reply;

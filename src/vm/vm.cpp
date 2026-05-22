@@ -1,4 +1,5 @@
 #include "rook/vm.hpp"
+#include "../jit/engine.hpp"
 #include "../runtime/values.hpp"
 #include "../runtime/plugin.hpp"
 #include "../runtime/threads.hpp"
@@ -7,8 +8,10 @@
 #include <bit>
 #include <charconv>
 #include <chrono>
+#include <cstring>
 #include <iostream>
 #include <map>
+#include <mutex>
 #include <set>
 #include <sstream>
 
@@ -20,7 +23,7 @@ struct VM::Debugger {
     Loc last{-1, 0, 0};
     size_t stack = 0;
     void visit(const Program& p, const CvContext& ctx, Loc here) {
-        auto& frame = ctx.stack.back();
+        const auto& frame = ctx.stack.back();
         if (here.file == last.file && here.line == last.line && stack == ctx.stack.size()) return;
         last = here;
         stack = ctx.stack.size();
@@ -58,8 +61,9 @@ struct VM::Debugger {
                 in >> name;
                 for (size_t i = 0; i < fn.regs.size(); ++i)
                     if (!fn.regs[i].name.empty() && (name.empty() || fn.regs[i].name == name) &&
-                        frame.regs[i].tag != CV_VOID)
-                        std::cerr << fn.regs[i].name << " = " << display(ctx, frame.regs[i])
+                        frame.written[i])
+                        std::cerr << fn.regs[i].name << " = "
+                                  << display(ctx, boxed(frame.regs[i], tagFor(fn.regs[i].type)))
                                   << "\n";
                 continue;
             }
@@ -104,7 +108,24 @@ enum Fused {
     GetMove,
     MoveGet,
     MoveMove,
-    LoadMove
+    LoadMove,
+    // Operations specialized by type.
+    EqualF,
+    EqualF32,
+    EqualText,
+    EqualBytes,
+    Never,
+    LoadF32,
+    LoadBool,
+    StoreF32,
+    StoreBool,
+    PushF32,
+    PushBool,
+    PopF32,
+    PopBool,
+    TextLength,
+    BytesLength,
+    Copy
 };
 // An instruction prepared for execution. The bytecode stays the source of every operand,
 // so a pair keeps the second instruction in place for jumps to it.
@@ -113,8 +134,8 @@ struct Step {
     int64_t k;
     const int* args;
     int count;
-    CvTag result;
-    const Loc* loc;
+    uint32_t site;
+    uint8_t tag, result; // The type of an element or a value, and of the result.
 };
 void fuse(Step& first, const Step& second) {
     const auto op = Op(first.op), next = Op(second.op);
@@ -168,48 +189,143 @@ struct VM::Image {
     Program p;
     std::vector<const char*> files;
     std::vector<CvFunction> functions;
-    std::vector<int> copyClasses;
     std::vector<CvClass> classes;
     std::vector<std::vector<int>> dispatch;
+    std::vector<std::vector<uint8_t>> fields;
+    std::vector<CvSite> sites;
+    std::vector<uint32_t> first; // Site of each function.
+    std::vector<CvText> strings;
+    std::vector<std::vector<uint8_t>> tags; // By function and register.
+    std::vector<std::vector<int>> references;
     std::vector<std::vector<Step>> code;
-    CvModule module() const { return {files.data(), functions.data(), classes.data()}; }
-    Image(Program program, bool pairs) : p(std::move(program)) {
+    // Shared by the threads that run this image. A program that can be replaced has an
+    // engine of its own.
+    mutable std::shared_ptr<jit::Engine> engine;
+    mutable std::mutex lock;
+    CvModule module() const {
+        return {files.data(), functions.data(), classes.data(),
+                sites.data(), int(functions.size()), int(classes.size())};
+    }
+    // Compiled code that is still active keeps the sites of the previous image.
+    Image(Program program, bool pairs, const Image* previous = nullptr) : p(std::move(program)) {
+        if (previous) sites = previous->sites;
         for (auto& s : p.files)
             files.push_back(s.c_str());
+        for (auto& s : p.strings)
+            strings.push_back({s.data(), s.size()});
         for (auto& f : p.functions) {
-            functions.push_back({f.name.c_str(), int(f.regs.size()), f.params});
-            copyClasses.push_back(p.recordCopy(f));
+            functions.push_back({f.name.c_str(), int(f.regs.size()), f.params, taskMethod(f)});
+            auto& types = tags.emplace_back();
+            auto& refs = references.emplace_back();
+            for (size_t i = 0; i < f.regs.size(); ++i) {
+                types.push_back(uint8_t(tagFor(f.regs[i].type)));
+                if (managed(types.back())) refs.push_back(int(i));
+            }
         }
-        for (auto& c : p.classes) {
+        const auto reserve = p.reservedFields();
+        for (size_t i = 0; i < p.classes.size(); ++i) {
+            auto& c = p.classes[i];
             dispatch.push_back(p.dispatchTable(c));
-            classes.push_back({c.name.c_str(), c.methods.data(), dispatch.back().data()});
+            auto& types = fields.emplace_back();
+            for (auto& field : c.fields)
+                types.push_back(uint8_t(tagFor(field.type)));
+            classes.push_back({c.name.c_str(), c.methods.data(), dispatch.back().data(),
+                               types.data(), int(types.size()), reserve[i]});
         }
         code.reserve(p.functions.size());
-        for (auto& fn : p.functions) {
+        for (size_t i = 0; i < p.functions.size(); ++i) {
+            auto& fn = p.functions[i];
             auto& steps = code.emplace_back();
+            first.push_back(uint32_t(sites.size()));
             steps.reserve(fn.code.size());
-            for (auto& ins : fn.code)
-                steps.push_back({int(ins.op), ins.a, ins.b, ins.c, ins.imm, ins.args.data(),
-                                 int(ins.args.size()),
-                                 ins.op == Op::External ? tagFor(p.externals[ins.imm].result)
-                                                        : CV_VOID,
-                                 &ins.loc});
+            for (auto& ins : fn.code) {
+                steps.push_back(prepare(ins, i));
+                sites.push_back({int(i), ins.loc.file, ins.loc.line, ins.loc.column});
+            }
             // Front to back, so that each second instruction is still in its original form.
             if (pairs)
-                for (size_t i = 0; i + 1 < steps.size(); ++i)
-                    fuse(steps[i], steps[i + 1]);
+                for (size_t j = 0; j + 1 < steps.size(); ++j)
+                    fuse(steps[j], steps[j + 1]);
         }
     }
+
+  private:
+    Step prepare(const Ins& ins, size_t function) const {
+        const auto& f = p.functions[function];
+        const auto tag = [&](int r) { return r < 0 ? uint8_t(CV_VOID) : tags[function][r]; };
+        Step step{int(ins.op), ins.a, ins.b, ins.c, ins.imm, ins.args.data(),
+                  int(ins.args.size()), uint32_t(sites.size()), 0, tag(ins.a)};
+        const auto specialize = [&](int array, int narrow, int boolean) {
+            step.tag = uint8_t(tagFor(element(f.regs[array].type)));
+            if (step.tag == CV_FLOAT32) step.op = narrow;
+            if (step.tag == CV_BOOL) step.op = boolean;
+        };
+        switch (ins.op) {
+        case Op::Equal: {
+            const int type = tag(ins.b);
+            step.op = type != tag(ins.c)    ? Never
+                      : type == CV_FLOAT   ? EqualF
+                      : type == CV_FLOAT32 ? EqualF32
+                      : type == CV_STRING  ? EqualText
+                      : type == CV_BYTES   ? EqualBytes
+                                           : int(Op::Equal);
+            break;
+        }
+        case Op::Load:
+            specialize(ins.b, LoadF32, LoadBool);
+            break;
+        case Op::Store:
+            specialize(ins.a, StoreF32, StoreBool);
+            break;
+        case Op::Push:
+            specialize(ins.a, PushF32, PushBool);
+            break;
+        case Op::Pop:
+            specialize(ins.b, PopF32, PopBool);
+            break;
+        case Op::Array:
+            step.tag = uint8_t(tagFor(element(f.regs[ins.a].type)));
+            break;
+        case Op::Length:
+            if (tag(ins.b) == CV_STRING) step.op = TextLength;
+            if (tag(ins.b) == CV_BYTES) step.op = BytesLength;
+            break;
+        case Op::External:
+            step.result = uint8_t(tagFor(p.externals[ins.imm].result));
+            break;
+        case Op::Call:
+            if (const int cls = p.recordCopy(p.functions[ins.imm]); cls >= 0) {
+                step.op = Copy;
+                step.b = ins.args[0];
+                step.c = cls;
+            }
+            break;
+        default:
+            break;
+        }
+        return step;
+    }
+};
+struct VM::Host final : jit::Host {
+    VM& vm;
+    std::shared_ptr<jit::Engine> shared;
+    Host(VM& vm, std::shared_ptr<jit::Engine> engine) : vm(vm), shared(std::move(engine)) {}
+    CvSlot interpret(CvCall* record, int function, const CvSlot* arguments) override {
+        vm.ctx.top = record - 1;
+        return vm.execute<false>(function, arguments);
+    }
+    void presented() override {
+        if (vm.reload) vm.reloadAtFrame();
+    }
+    jit::Engine& engine() override { return *shared; }
+    const Program& program() const override { return vm.image->p; }
 };
 struct VM::Worker final : rook::Worker {
     VM vm;
     Worker(std::shared_ptr<const Image> image, const Options& options)
         : vm(std::move(image), options) {}
     CvContext& context() override { return vm.ctx; }
-    void call(int function, const CvValue* args) override {
-        if (vm.ctx.options.limit) vm.execute<true>(function, args);
-        else vm.execute<false>(function, args);
-    }
+    void call(int function, CvValue self) override { vm.start(function, self.obj); }
 };
 namespace {
 // Debugging, profiling and limits count every instruction.
@@ -233,11 +349,32 @@ VM::VM(std::shared_ptr<const Image> shared, const Options& opts) {
 }
 void VM::install(std::shared_ptr<const Image> next) {
     image = std::move(next);
-    ctx.module = image->module();
-    externals.assign(image->p.externals.size(), nullptr);
+    ctx.turns = int64_t(ctx.options.turns);
+    ctx.load(image->module(), image->strings.data(), image->strings.size());
+    ctx.references = image->references;
     ctx.makeWorker = [shared = image](const Options& options) -> std::unique_ptr<rook::Worker> {
         return std::make_unique<Worker>(shared, options);
     };
+}
+// Sessions that observe every instruction stay in the interpreter.
+void VM::translate() {
+    if (host || counted(ctx.options) || ctx.options.interpret) return;
+#ifndef __EMSCRIPTEN__
+    if (ctx.options.turns) return; // Only WebAssembly code counts them.
+#endif
+    std::shared_ptr<jit::Engine> engine;
+    if (reload) {
+        engine = jit::Engine::create(image->p, image->first, true, ctx.options);
+    } else {
+        std::lock_guard guard(image->lock);
+        if (!image->engine)
+            image->engine = jit::Engine::create(image->p, image->first, false, ctx.options);
+        engine = image->engine;
+    }
+    if (!engine) return;
+    host = std::make_unique<Host>(*this, std::move(engine));
+    ctx.machine = static_cast<jit::Host*>(host.get());
+    ready = host->shared->ready();
 }
 VM::~VM() = default;
 void VM::bind(const std::string& name, CvNative callback, void* data) {
@@ -254,21 +391,16 @@ bool sameSlot(const Slot& a, const Slot& b) {
 // Generated names are translated to the declaration the user wrote.
 std::string label(const Program& p, const std::string& kind, std::string_view name) {
     constexpr std::string_view frame = "$frame", task = "$task$";
-    auto plain = [](std::string_view text) {
-        if (auto end = text.find("::"); text.starts_with("$file") && end != text.npos)
-            text.remove_prefix(end + 2);
-        return std::string(text);
-    };
     if (name.starts_with(frame)) {
         size_t factory = 0;
         auto parsed = std::from_chars(name.data() + frame.size(),
                                       name.data() + name.size(), factory);
         if (parsed.ec == std::errc{} && factory < p.functions.size())
-            return "coroutine " + plain(p.functions[factory].name);
+            return "coroutine " + displayName(p.functions[factory].name);
         if (auto pos = name.find(task); pos != name.npos)
-            return "coroutine " + plain(name.substr(pos + task.size()));
+            return "coroutine " + displayName(name.substr(pos + task.size()));
     }
-    return kind + " " + plain(name);
+    return kind + " " + displayName(name);
 }
 [[noreturn]] void restart(const std::string& reason) {
     throw std::runtime_error(reason + ", restart required");
@@ -286,7 +418,7 @@ void requireSameNames(const Program& a, const Program& b, const std::string& kin
         const std::string* found = nullptr;
         for (auto& item : from) {
             if (names.contains(item.name)) continue;
-            if (!item.name.starts_with("$")) return &item.name;
+            if (!displayName(item.name).starts_with("$")) return &item.name;
             if (!found) found = &item.name;
         }
         return found;
@@ -344,24 +476,33 @@ bool sameCode(const Program& a, const Program& b, int index) {
     return true;
 }
 // Name the changed code that is still in use, or return an empty string.
-std::string blockedBy(const Program& a, const Program& b, const CvContext& ctx) {
+std::string blockedBy(const Program& a, const Program& b, CvContext& ctx) {
     std::map<int, const char*> live;
-    for (auto& frame : ctx.stack)
-        live.emplace(frame.fn, " is active");
+    for (int i = 0; i < ctx.depth(); ++i)
+        live.emplace(ctx.site(i).function, " is active");
     // A suspended coroutine has left the stack, but still owns a continuation
     // in its resume method. The first field is the compiler-generated state.
-    for (auto& obj : ctx.heap) {
-        if (obj->cls < 0 || obj->values.empty()) continue;
-        auto& cls = a.classes[obj->cls];
-        if (cls.name.starts_with("$frame") && !cls.methods.empty() &&
-            obj->values[0].tag == CV_INT && obj->values[0].i > 0)
+    ctx.collect();
+    ctx.heap.each([&](HeapObject* obj) {
+        if (obj->head.kind != CV_OBJECT_CELL) return;
+        auto& cls = a.classes[obj->head.cls];
+        if (cls.name.starts_with("$frame") && !cls.methods.empty() && !cls.fields.empty() &&
+            cls.fields[0].type == "Int" && fields(obj)[0].i > 0)
             live.emplace(cls.methods.front(), " is suspended");
-    }
+    });
     for (auto [index, state] : live)
         if (!sameCode(a, b, index)) return label(a, "function", a.functions[index].name) + state;
     return {};
 }
 } // namespace
+// Active code keeps using the numbers of its string constants.
+void keepStrings(Program& next, const Program& current) {
+    const auto offset = int64_t(current.strings.size());
+    next.strings.insert(next.strings.begin(), current.strings.begin(), current.strings.end());
+    for (auto& f : next.functions)
+        for (auto& i : f.code)
+            if (i.op == Op::String) i.imm += offset;
+}
 void VM::reloadAtFrame() {
     try {
         if (auto candidate = reload()) {
@@ -379,7 +520,11 @@ void VM::reloadAtFrame() {
             pending->reported = true;
             return;
         }
-        install(std::make_shared<Image>(std::move(pending->program), !counted(ctx.options)));
+        if (host) keepStrings(pending->program, image->p);
+        auto next = std::make_shared<Image>(std::move(pending->program), !counted(ctx.options),
+                                            host ? image.get() : nullptr);
+        install(next);
+        if (host) host->shared->replace(image->p, image->first);
         pending.reset();
         std::cerr << "[rook] reloaded at frame boundary\n";
     } catch (const std::exception& e) {
@@ -399,13 +544,12 @@ int VM::run() {
     } shutdown{ctx};
     try {
         detail::startPlugins(ctx);
-        externals.assign(image->p.externals.size(), nullptr);
+        ctx.externals.clear();
         const int entry = image->p.entry;
-        CvValue result = counted(ctx.options) ? execute<true>(entry, nullptr)
-                                              : execute<false>(entry, nullptr);
+        const auto result = start(entry, nullptr);
         detail::stopThreads(ctx);
         ctx.finish();
-        return result.tag == CV_INT ? int(result.i) : 0;
+        return image->p.functions[entry].result == "Int" ? int(result.i) : 0;
     } catch (const std::exception& e) {
         throw std::runtime_error(std::string("runtime error: ") + e.what() + ctx.trace());
     }
@@ -416,46 +560,111 @@ int VM::run() {
 #else
 #define CASTLE_INLINE
 #endif
-template <bool observed> CvValue VM::execute(int entry, const CvValue* args) {
+constexpr int turnsAtOnce = 20000;
+CvSlot VM::start(int function, void* self) {
+    CvSlot argument;
+    argument.obj = self;
+    translate();
+    if (counted(ctx.options)) return execute<true>(function, &argument);
+    if (!host) return execute<false>(function, &argument);
+    ctx.enterThread();
+    auto* const outer = ctx.top;
+    const auto result = host->shared->call(ctx, outer + 1, function, &argument);
+    ctx.top = outer;
+    return result;
+}
+template <bool observed> CvSlot VM::execute(int entry, const CvSlot* arguments) {
     ctx.stack.reserve(256);
     Position at{entry};
     at.callers.reserve(64);
-    cv_enter(&ctx, entry, args);
-    CvValue result = cv_void();
+    auto* registers = enter<observed>(entry);
+    for (int i = 0; i < image->functions[entry].params; ++i) registers[i] = arguments[i];
+    if (image->functions[entry].params) ctx.top->self = registers[0].obj;
+    if constexpr (observed) cv_profile_enter(&ctx, ctx.top, entry);
+    CvSlot result;
+    result.i = 0;
     // A WebAssembly engine only switches to optimized code when a function is entered,
     // so a program has to leave the loop now and then.
-    while (!resume<observed>(at, result)) detail::checkStopped(ctx);
+    while (!resume<observed>(at, result)) {
+        detail::checkStopped(ctx);
+        if (ctx.options.turns && (ctx.turns -= turnsAtOnce) < 0)
+            throw std::runtime_error("instruction limit exceeded");
+    }
     return result;
 }
-template <bool observed> bool VM::resume(Position& at, CvValue& output) {
+// Reserve cleared registers. The caller has checked the depth and fills in the arguments.
+template <bool observed> CASTLE_INLINE inline CvSlot* VM::enter(int target) {
+    const auto& fn = image->functions[target];
+    if (ctx.top + 1 >= ctx.limit || ctx.registers.slots + size_t(fn.registers) > 4194304)
+        [[unlikely]]
+        throw std::runtime_error("stack overflow");
+    int segment;
+    auto* regs = ctx.registers.push(size_t(fn.registers), segment);
+    std::memset(static_cast<void*>(regs), 0, size_t(fn.registers) * sizeof(CvSlot));
+    ctx.stack.push_back({target, regs, segment});
+    (++ctx.top)->site = 0;
+    if (observed && ctx.options.debug) {
+        auto& written = ctx.stack.back().written;
+        written.assign(size_t(fn.registers), false);
+        std::fill_n(written.begin(), fn.params, true);
+    }
+    return regs;
+}
+template <bool observed> bool VM::resume(Position& at, CvSlot& output) {
     auto& callers = at.callers;
     int function = at.function;
-    auto* r = ctx.stack.back().regs.get();
+    auto* r = ctx.stack.back().regs;
     const Step* steps = image->code[function].data();
     const Step* next = steps + at.next;
     const Step* step = next;
-    int budget = 20000;
+    int budget = turnsAtOnce;
     uint64_t ticks = 0;
     CvValue local[8];
     std::vector<CvValue> overflow;
+    bool outside = false; // In compiled code, which has records of its own.
 
-    // Locations are only needed for errors and nested frames.
-    auto publish = [&]() CASTLE_INLINE { ctx.stack.back().loc = *step->loc; };
+    // Locations are only needed for errors and nested calls.
+    auto publish = [&]() CASTLE_INLINE { ctx.top->site = step->site; };
     auto second = [&]() CASTLE_INLINE {
         step = next++;
         ++ticks;
     };
-    auto get = [&]() CASTLE_INLINE { r[step->a] = detail::item(r[step->b], step->k); };
+    auto get = [&]() CASTLE_INLINE {
+        r[step->a] = static_cast<CvObject*>(r[step->b].obj)->fields[step->k];
+    };
     auto move = [&]() CASTLE_INLINE { r[step->a] = r[step->b]; };
     auto branch = [&](int slot, bool condition) CASTLE_INLINE {
-        r[slot] = cv_bool(condition);
+        r[slot].i = condition;
         ++ticks;
         next = condition ? next + 1 : steps + step->k;
     };
     auto constant = [&]() CASTLE_INLINE {
         ++ticks;
         ++next;
-        return r[step->a] = cv_int(step->k);
+        return r[step->a].i = step->k;
+    };
+    auto array = [&](int slot) CASTLE_INLINE { return static_cast<CvArray*>(r[slot].obj); };
+    // The address of a checked element.
+    auto item = [&](int slot, int index) CASTLE_INLINE {
+        auto* a = array(slot);
+        const int64_t i = r[index].i;
+        if (uint64_t(i) >= uint64_t(a->length)) [[unlikely]]
+            cv_bounds_error(i, a->length);
+        return std::pair(a->data, i);
+    };
+    auto append = [&](int slot, int tag) CASTLE_INLINE {
+        auto* a = array(slot);
+        if (a->length == a->capacity) [[unlikely]] {
+            publish();
+            cv_grow(&ctx, a, tag);
+        }
+        return std::pair(a->data, a->length++);
+    };
+    auto last = [&](int slot) CASTLE_INLINE {
+        auto* a = array(slot);
+        if (!a->length) [[unlikely]]
+            cv_pop_error();
+        return std::pair(a->data, --a->length);
     };
     auto pause = [&]() CASTLE_INLINE {
         if (--budget) return false;
@@ -470,29 +679,46 @@ template <bool observed> bool VM::resume(Position& at, CvValue& output) {
             if (overflow.size() < size_t(step->count)) overflow.resize(step->count);
             data = overflow.data();
         }
+        const auto* tags = image->tags[function].data();
         for (int j = 0; j < step->count; ++j)
-            data[j] = r[step->args[j]];
+            data[j] = boxed(r[step->args[j]], tags[step->args[j]]);
         return data;
     };
-    auto enter = [&](int target) CASTLE_INLINE {
+    auto object = [&](int cls, const CvSlot* values, const int* args, int first, int count)
+                      CASTLE_INLINE {
+        publish();
+        const size_t bytes =
+            sizeof(CvHeader) + size_t(image->classes[cls].reserve) * sizeof(CvSlot);
+        auto* cell =
+            static_cast<CvObject*>(observed ? ctx.cell(bytes) : cv_allocate(&ctx, bytes));
+        cell->head = {CV_OBJECT_CELL, 0, 0, 0, cls};
+        for (int j = 0; j < count; ++j)
+            cell->fields[first + j] = args ? r[args[j]] : values[j];
+        return cell;
+    };
+    auto invoke = [&](int target) CASTLE_INLINE {
         publish();
         const int destination = step->a;
-        if constexpr (observed) {
-            auto* args = gather();
-            r = cv_enter(&ctx, target, args);
-        } else {
-            const auto& fn = image->functions[target];
-            if (!ctx.canEnter(target)) throw std::runtime_error("stack overflow");
-            auto block = ctx.registerCache.take(fn.registers);
-            auto* registers = block.get();
-            for (int j = 0; j < fn.params; ++j)
-                registers[j] = r[step->args[j]];
-            for (int j = fn.params; j < fn.registers; ++j)
-                registers[j] = cv_void();
-            ctx.slots += fn.registers;
-            ctx.stack.push_back({target, {}, std::move(block), {}});
-            r = registers;
-        }
+        if constexpr (!observed)
+            if (ready && ready[target]) [[unlikely]] {
+                auto* const outer = ctx.top;
+                std::vector<CvSlot> values(size_t(step->count) + 1);
+                for (int j = 0; j < step->count; ++j)
+                    values[size_t(j)] = r[step->args[j]];
+                outside = true;
+                const auto value = host->shared->call(ctx, outer + 1, target, values.data());
+                outside = false;
+                ctx.top = outer;
+                if (destination >= 0) r[destination] = value;
+                return;
+            }
+        const auto* source = r;
+        auto* registers = enter<observed>(target);
+        for (int j = 0; j < step->count; ++j)
+            registers[j] = source[step->args[j]];
+        if (step->count) ctx.top->self = registers[0].obj;
+        r = registers;
+        if constexpr (observed) cv_profile_enter(&ctx, ctx.top, target);
         callers.push_back({function, destination, size_t(next - steps)});
         function = target;
         next = steps = image->code[target].data();
@@ -501,8 +727,11 @@ template <bool observed> bool VM::resume(Position& at, CvValue& output) {
         while (true) {
             step = next++;
             if constexpr (observed) {
-                ctx.tick(*step->loc);
-                if (debugger) debugger->visit(image->p, ctx, *step->loc);
+                cv_tick(&ctx, ctx.top, step->site);
+                if (debugger) {
+                    debugger->visit(image->p, ctx, image->p.functions[function].code[size_t(step - steps)].loc);
+                    if (step->a >= 0) ctx.stack.back().written[step->a] = true;
+                }
             } else {
                 ++ticks;
             }
@@ -510,136 +739,161 @@ template <bool observed> bool VM::resume(Position& at, CvValue& output) {
             const auto k = step->k;
             switch (step->op) {
             case int(Op::Int):
-                r[a] = cv_int(k);
-                break;
             case int(Op::Float):
-                r[a] = cv_float(std::bit_cast<double>(k));
+            case int(Op::Bool):
+                r[a].i = k;
                 break;
             case int(Op::Float32):
-                r[a] = cv_float32(std::bit_cast<float>(uint32_t(k)));
-                break;
-            case int(Op::Bool):
-                r[a] = cv_bool(int(k));
+                r[a].f32 = std::bit_cast<float>(uint32_t(k));
                 break;
             case int(Op::String):
-                r[a] = cv_string(&ctx, image->p.strings[k].c_str());
+                r[a].obj = ctx.strings[k];
                 break;
             case int(Op::Move):
                 move();
                 break;
             case int(Op::Widen):
-                r[a] = cv_float(double(r[b].i));
+                r[a].f = double(r[b].i);
                 break;
             case int(Op::WidenF32):
-                r[a] = cv_float(double(r[b].f32));
+                r[a].f = double(r[b].f32);
                 break;
             case int(Op::AddI):
-                r[a] = cv_add(r[b], r[c]);
+                r[a].i = int64_t(uint64_t(r[b].i) + uint64_t(r[c].i));
                 break;
             case int(Op::SubI):
-                r[a] = cv_sub(r[b], r[c]);
+                r[a].i = int64_t(uint64_t(r[b].i) - uint64_t(r[c].i));
                 break;
             case int(Op::MulI):
-                r[a] = cv_mul(r[b], r[c]);
+                r[a].i = int64_t(uint64_t(r[b].i) * uint64_t(r[c].i));
                 break;
             case int(Op::DivI):
-                r[a] = detail::divide(r[b], r[c]);
+                if (!r[c].i) [[unlikely]]
+                    cv_division_error(0);
+                r[a].i = r[c].i == -1 ? int64_t(0 - uint64_t(r[b].i)) : r[b].i / r[c].i;
                 break;
             case int(Op::ModI):
-                r[a] = detail::remainder(r[b], r[c]);
+                if (!r[c].i) [[unlikely]]
+                    cv_division_error(1);
+                r[a].i = r[c].i == -1 ? 0 : r[b].i % r[c].i;
                 break;
             case int(Op::AndI):
-                r[a] = cv_and(r[b], r[c]);
+                r[a].i = r[b].i & r[c].i;
                 break;
             case int(Op::OrI):
-                r[a] = cv_or(r[b], r[c]);
+                r[a].i = r[b].i | r[c].i;
                 break;
             case int(Op::XorI):
-                r[a] = cv_xor(r[b], r[c]);
+                r[a].i = r[b].i ^ r[c].i;
                 break;
             case int(Op::ShlI):
-                r[a] = detail::shiftLeft(r[b], r[c]);
+                if (uint64_t(r[c].i) > 63) [[unlikely]]
+                    cv_shift_error(r[c].i);
+                r[a].i = int64_t(uint64_t(r[b].i) << r[c].i);
                 break;
             case int(Op::ShrI):
-                r[a] = detail::shiftRight(r[b], r[c]);
+                if (uint64_t(r[c].i) > 63) [[unlikely]]
+                    cv_shift_error(r[c].i);
+                r[a].i = r[b].i >> r[c].i;
                 break;
             case int(Op::NegI):
-                r[a] = cv_sub(cv_int(0), r[b]);
+                r[a].i = int64_t(0 - uint64_t(r[b].i));
                 break;
             case int(Op::AddF):
-                r[a] = cv_float(r[b].f + r[c].f);
+                r[a].f = r[b].f + r[c].f;
                 break;
             case int(Op::AddF32):
-                r[a] = cv_float32(r[b].f32 + r[c].f32);
+                r[a].f32 = r[b].f32 + r[c].f32;
                 break;
             case int(Op::SubF):
-                r[a] = cv_float(r[b].f - r[c].f);
+                r[a].f = r[b].f - r[c].f;
                 break;
             case int(Op::SubF32):
-                r[a] = cv_float32(r[b].f32 - r[c].f32);
+                r[a].f32 = r[b].f32 - r[c].f32;
                 break;
             case int(Op::MulF):
-                r[a] = cv_float(r[b].f * r[c].f);
+                r[a].f = r[b].f * r[c].f;
                 break;
             case int(Op::MulF32):
-                r[a] = cv_float32(r[b].f32 * r[c].f32);
+                r[a].f32 = r[b].f32 * r[c].f32;
                 break;
             case int(Op::DivF):
-                r[a] = cv_fdiv(r[b], r[c]);
+                if (!r[c].f) [[unlikely]]
+                    cv_division_error(0);
+                r[a].f = r[b].f / r[c].f;
                 break;
             case int(Op::DivF32):
-                r[a] = cv_fdiv32(r[b], r[c]);
+                if (!r[c].f32) [[unlikely]]
+                    cv_division_error(0);
+                r[a].f32 = r[b].f32 / r[c].f32;
                 break;
             case int(Op::NegF):
-                r[a] = cv_float(-r[b].f);
+                r[a].f = -r[b].f;
                 break;
             case int(Op::NegF32):
-                r[a] = cv_float32(-r[b].f32);
+                r[a].f32 = -r[b].f32;
                 break;
             case int(Op::Concat):
-                r[a] = cv_concat(&ctx, r[b], r[c]);
+                publish();
+                r[a].obj = cv_join(&ctx, r[b].obj, r[c].obj);
                 break;
             case int(Op::Equal):
-                r[a] = cv_equal(r[b], r[c]);
+                r[a].i = r[b].i == r[c].i;
+                break;
+            case EqualF:
+                r[a].i = r[b].f == r[c].f;
+                break;
+            case EqualF32:
+                r[a].i = r[b].f32 == r[c].f32;
+                break;
+            case EqualText:
+                r[a].i = cv_same_text(r[b].obj, r[c].obj);
+                break;
+            case EqualBytes:
+                r[a].i = cv_same_bytes(r[b].obj, r[c].obj);
+                break;
+            case Never:
+                r[a].i = 0;
                 break;
             case int(Op::LessI):
-                r[a] = cv_bool(r[b].i < r[c].i);
+                r[a].i = r[b].i < r[c].i;
                 break;
             case int(Op::LeI):
-                r[a] = cv_bool(r[b].i <= r[c].i);
+                r[a].i = r[b].i <= r[c].i;
                 break;
             case int(Op::LessF):
-                r[a] = cv_bool(r[b].f < r[c].f);
+                r[a].i = r[b].f < r[c].f;
                 break;
             case int(Op::LessF32):
-                r[a] = cv_bool(r[b].f32 < r[c].f32);
+                r[a].i = r[b].f32 < r[c].f32;
                 break;
             case int(Op::LeF):
-                r[a] = cv_bool(r[b].f <= r[c].f);
+                r[a].i = r[b].f <= r[c].f;
                 break;
             case int(Op::LeF32):
-                r[a] = cv_bool(r[b].f32 <= r[c].f32);
+                r[a].i = r[b].f32 <= r[c].f32;
                 break;
             case int(Op::Not):
-                r[a] = cv_bool(!r[b].i);
+                r[a].i = !r[b].i;
                 break;
             case int(Op::Jump):
                 next = steps + k;
-                if (pause()) return false;
+                if (next <= step && pause()) return false;
                 break;
             case int(Op::Unless):
                 if (!r[a].i) next = steps + k;
                 break;
             case int(Op::Return): {
-                const auto value = a < 0 ? cv_void() : r[a];
-                if constexpr (observed) {
-                    cv_leave(&ctx, value);
-                } else {
-                    const size_t size = image->functions[function].registers;
-                    ctx.slots -= size;
-                    ctx.registerCache.put(size, ctx.stack.back().regs);
-                    ctx.stack.pop_back();
-                }
+                CvSlot value;
+                value.i = 0;
+                if (a >= 0) value = r[a];
+                if constexpr (observed)
+                    cv_profile_leave(&ctx, ctx.top, step->result == CV_BOOL && value.i);
+                auto& frame = ctx.stack.back();
+                ctx.registers.pop(size_t(image->functions[function].registers), frame.regs,
+                                  frame.segment);
+                ctx.stack.pop_back();
+                --ctx.top;
                 if (callers.empty()) {
                     if constexpr (!observed) ctx.ticks += ticks;
                     output = value;
@@ -650,7 +904,7 @@ template <bool observed> bool VM::resume(Position& at, CvValue& output) {
                 function = caller.function;
                 steps = image->code[function].data();
                 next = steps + caller.next;
-                r = ctx.stack.back().regs.get();
+                r = ctx.stack.back().regs;
                 if (caller.result >= 0) r[caller.result] = value;
                 if (pause()) return false;
                 break;
@@ -659,63 +913,111 @@ template <bool observed> bool VM::resume(Position& at, CvValue& output) {
                 get();
                 break;
             case int(Op::Set):
-                detail::item(r[a], k) = r[b];
+                static_cast<CvObject*>(r[a].obj)->fields[k] = r[b];
                 break;
-            case int(Op::Load):
-                r[a] = detail::item(r[b], r[c].i);
-                break;
-            case int(Op::Store):
-                detail::item(r[a], r[b].i) = r[c];
-                break;
-            case int(Op::Length):
-                r[a] = detail::length(r[b]);
-                break;
-            case int(Op::Push):
-                cv_push(r[a], r[b]);
-                break;
-            case int(Op::Pop):
-                r[a] = cv_pop(r[b]);
-                break;
-            case int(Op::Remove):
-                cv_remove(r[a], r[b].i);
-                break;
-            case int(Op::Clear):
-                cv_clear(r[a]);
-                break;
-            case int(Op::Call):
-            case int(Op::Dispatch):
-            case int(Op::Virtual): {
-                int target = int(k);
-                if (step->op != int(Op::Call)) {
-                    const auto receiver = r[step->args[0]];
-                    target = step->op == int(Op::Dispatch)
-                                 ? cv_dispatch(&ctx, receiver, target)
-                                 : image->classes[detail::object(receiver).cls].methods[target];
-                }
-                if constexpr (!observed) {
-                    const int cls = image->copyClasses[target];
-                    if (cls >= 0 && ctx.canEnter(target)) {
-                        const auto source = r[step->args[0]];
-                        const auto count = image->p.classes[cls].fields.size();
-                        if (source.tag == CV_OBJECT && source.obj &&
-                            static_cast<HeapObject*>(source.obj)->values.size() >= count) {
-                            // The caller still roots the source during allocation. The
-                            // copy is a distinct object, even when identity is observed.
-                            auto& fields = static_cast<HeapObject*>(source.obj)->values;
-                            const auto copy = cv_new(&ctx, cls, int(count), fields.data());
-                            ticks += image->p.functions[target].code.size();
-                            if (a >= 0) r[a] = copy;
-                            break;
-                        }
-                    }
-                }
-                enter(target);
+            case int(Op::Load): {
+                const auto [data, i] = item(b, c);
+                r[a] = static_cast<CvSlot*>(data)[i];
                 break;
             }
+            case LoadF32: {
+                const auto [data, i] = item(b, c);
+                r[a].f32 = static_cast<float*>(data)[i];
+                break;
+            }
+            case LoadBool: {
+                const auto [data, i] = item(b, c);
+                r[a].i = static_cast<uint8_t*>(data)[i];
+                break;
+            }
+            case int(Op::Store): {
+                const auto [data, i] = item(a, b);
+                static_cast<CvSlot*>(data)[i] = r[c];
+                break;
+            }
+            case StoreF32: {
+                const auto [data, i] = item(a, b);
+                static_cast<float*>(data)[i] = r[c].f32;
+                break;
+            }
+            case StoreBool: {
+                const auto [data, i] = item(a, b);
+                static_cast<uint8_t*>(data)[i] = uint8_t(r[c].i);
+                break;
+            }
+            case int(Op::Length):
+                r[a].i = array(b)->length;
+                break;
+            case TextLength:
+                r[a].i = cv_text_length(r[b].obj);
+                break;
+            case BytesLength:
+                r[a].i = cv_bytes_length(r[b].obj);
+                break;
+            case int(Op::Push): {
+                const auto [data, i] = append(a, step->tag);
+                static_cast<CvSlot*>(data)[i] = r[b];
+                break;
+            }
+            case PushF32: {
+                const auto [data, i] = append(a, step->tag);
+                static_cast<float*>(data)[i] = r[b].f32;
+                break;
+            }
+            case PushBool: {
+                const auto [data, i] = append(a, step->tag);
+                static_cast<uint8_t*>(data)[i] = uint8_t(r[b].i);
+                break;
+            }
+            case int(Op::Pop): {
+                const auto [data, i] = last(b);
+                r[a] = static_cast<CvSlot*>(data)[i];
+                break;
+            }
+            case PopF32: {
+                const auto [data, i] = last(b);
+                r[a].f32 = static_cast<float*>(data)[i];
+                break;
+            }
+            case PopBool: {
+                const auto [data, i] = last(b);
+                r[a].i = static_cast<uint8_t*>(data)[i];
+                break;
+            }
+            case int(Op::Remove):
+                cv_remove_at(array(a), r[b].i);
+                break;
+            case int(Op::Clear):
+                array(a)->length = 0;
+                break;
+            case Copy:
+                if constexpr (!observed) {
+                    if (ctx.top + 1 < ctx.limit &&
+                        ctx.registers.slots + size_t(image->functions[k].registers) <= 4194304) {
+                        const int count = image->classes[c].count;
+                        auto* copy = object(c, nullptr, nullptr, 0, 0);
+                        std::copy_n(static_cast<CvObject*>(r[b].obj)->fields, count, copy->fields);
+                        ticks += image->code[k].size();
+                        r[a].obj = copy;
+                        break;
+                    }
+                }
+                invoke(int(k));
+                break;
+            case int(Op::Call):
+                invoke(int(k));
+                break;
+            case int(Op::Dispatch):
+                publish();
+                invoke(cv_find_method(&ctx, r[step->args[0]].obj, int(k)));
+                break;
+            case int(Op::Virtual):
+                invoke(image->classes[static_cast<CvHeader*>(r[step->args[0]].obj)->cls].methods[k]);
+                break;
             case int(Op::Builtin): {
                 publish();
                 const auto result = cv_builtin(&ctx, int(k), gather());
-                if (a >= 0) r[a] = result;
+                if (a >= 0) r[a] = slot(result);
                 if (reload && k == CV_Present) {
                     const auto position = next - steps;
                     reloadAtFrame();
@@ -726,40 +1028,51 @@ template <bool observed> bool VM::resume(Position& at, CvValue& output) {
             }
             case int(Op::External): {
                 publish();
-                const auto* name = image->p.externals[k].name.c_str();
-                auto& target = externals[k];
-                if (!target) target = &detail::binding(&ctx, name);
-                const auto result =
-                    detail::invoke(&ctx, *target, name, step->result, gather(), step->count);
-                if (a >= 0) r[a] = result;
+                const auto result = cv_external(&ctx, int(k), image->p.externals[k].name.c_str(),
+                                                CvTag(step->result), gather(), step->count);
+                if (a >= 0) r[a] = slot(result);
                 break;
             }
             case int(Op::New):
-                r[a] = cv_new(&ctx, int(k), step->count, gather());
+                r[a].obj = object(int(k), nullptr, step->args, 0, step->count);
                 break;
-            case int(Op::Extend):
-                r[a] = cv_extend(r[b], image->p.classes[k].base, int(k), step->count, gather());
+            case int(Op::Extend): {
+                auto* cell = static_cast<CvObject*>(r[b].obj);
+                if (cell->head.cls != image->p.classes[k].base)
+                    cv_layout_error();
+                const int first = image->classes[k].count - step->count;
+                for (int j = 0; j < step->count; ++j)
+                    cell->fields[first + j] = r[step->args[j]];
+                cell->head.cls = int32_t(k);
+                r[a].obj = cell;
                 break;
-            case int(Op::Array):
-                r[a] = cv_array(&ctx, step->count, gather());
+            }
+            case int(Op::Array): {
+                publish();
+                auto* created = cv_new_array(&ctx, step->tag, step->count);
+                const Elements values(*created);
+                for (int j = 0; j < step->count; ++j)
+                    values.set(size_t(j), boxed(r[step->args[j]], step->tag));
+                r[a].obj = created;
                 break;
+            }
             case IntAdd:
-                r[c] = cv_add(r[b], constant());
+                r[c].i = int64_t(uint64_t(r[b].i) + uint64_t(constant()));
                 break;
             case IntSub:
-                r[c] = cv_sub(r[b], constant());
+                r[c].i = int64_t(uint64_t(r[b].i) - uint64_t(constant()));
                 break;
             case IntMul:
-                r[c] = cv_mul(r[b], constant());
+                r[c].i = int64_t(uint64_t(r[b].i) * uint64_t(constant()));
                 break;
             case IntLess:
-                r[c] = cv_bool(r[b].i < constant().i);
+                r[c].i = r[b].i < constant();
                 break;
             case IntLe:
-                r[c] = cv_bool(r[b].i <= constant().i);
+                r[c].i = r[b].i <= constant();
                 break;
             case IntWiden:
-                r[b] = cv_float(double(constant().i));
+                r[b].f = double(constant());
                 break;
             case LessIUnless:
                 branch(a, r[b].i < r[c].i);
@@ -796,21 +1109,21 @@ template <bool observed> bool VM::resume(Position& at, CvValue& output) {
                 second();
                 move();
                 break;
-            case LoadMove:
-                r[a] = detail::item(r[b], r[c].i);
+            case LoadMove: {
+                const auto [data, i] = item(b, c);
+                r[a] = static_cast<CvSlot*>(data)[i];
                 second();
                 move();
                 break;
+            }
             default:
                 throw std::runtime_error("invalid opcode");
             }
         }
     } catch (...) {
-        if constexpr (!observed) {
-            // Native code may have left its own frame, with its own location, on the stack.
-            if (step->op != int(Op::External) && step->op != int(Op::Builtin)) publish();
-            ctx.ticks += ticks;
-        }
+        if constexpr (!observed) ctx.ticks += ticks;
+        // Host code may have left a record of its own, with its own site.
+        if (!outside && step->op != int(Op::External) && step->op != int(Op::Builtin)) publish();
         throw;
     }
 }

@@ -23,6 +23,18 @@ int Program::classId(const std::string& name) const {
         if (classes[i].name == name) return int(i);
     return -1;
 }
+std::vector<int> Program::reservedFields() const {
+    std::vector<int> count;
+    for (auto& cls : classes)
+        count.push_back(int(std::max<size_t>(cls.fields.size(), 1)));
+    for (auto& f : functions)
+        for (auto& ins : f.code)
+            if (ins.op == Op::Extend)
+                for (int c = classes[ins.imm].base, depth = 0;
+                     c >= 0 && size_t(depth) < classes.size(); c = classes[c].base, ++depth)
+                    count[c] = std::max(count[c], int(classes[ins.imm].fields.size()));
+    return count;
+}
 int Program::recordCopy(const Function& f) const {
     if (f.params != 1 || f.regs.empty() || f.code.size() < 3 || f.code.size() > 18 ||
         f.regs[0].type != f.result)

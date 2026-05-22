@@ -45,7 +45,7 @@ int64_t hash(CvValue v) {
         break;
     case CV_STRING:
         n = 0xcbf29ce484222325ULL;
-        for (unsigned char byte : object(v).text) n = (n ^ byte) * 0x100000001b3ULL;
+        for (unsigned char byte : textOf(v)) n = (n ^ byte) * 0x100000001b3ULL;
         break;
     default:
         return 0;
@@ -83,17 +83,17 @@ std::vector<std::string> split(std::string_view text, std::string_view separator
     parts.emplace_back(text.substr(start));
     return parts;
 }
-std::string join(const std::vector<CvValue>& items, const std::string& separator) {
+std::string join(Elements items, const std::string& separator) {
     size_t size = 0;
     for (auto item : items) {
-        size += object(item).text.size() + separator.size();
+        size += textOf(item).size() + separator.size();
         requireSize(size);
     }
     std::string output;
     output.reserve(size);
     for (size_t i = 0; i < items.size(); ++i) {
         if (i) output += separator;
-        output += object(items[i]).text;
+        output += textOf(items[i]);
     }
     return output;
 }
@@ -144,7 +144,7 @@ CvValue points(CvContext* ctx, std::string_view text) {
     }
     return cv_array(ctx, int(values.size()), values.data());
 }
-CvValue fromPoints(CvContext* ctx, const std::vector<CvValue>& points) {
+CvValue fromPoints(CvContext* ctx, Elements points) {
     std::string text;
     for (auto value : points) {
         const int64_t c = value.i;
@@ -161,6 +161,7 @@ CvValue fromPoints(CvContext* ctx, const std::vector<CvValue>& points) {
 }
 std::string fixed(double value, int64_t digits) {
     if (digits < 0 || digits > 100) throw std::runtime_error("decimal places must be 0 to 100");
+    if (std::isnan(value)) return "nan";
     char buffer[512];
     auto end = std::to_chars(buffer, buffer + sizeof buffer, value, std::chars_format::fixed,
                              int(digits));
@@ -168,12 +169,12 @@ std::string fixed(double value, int64_t digits) {
 }
 
 CvValue files(CvContext* ctx, CvBuiltin op, const CvValue* args) {
-    const auto& name = object(args[0]).text;
+    const auto& name = textOf(args[0]);
     auto invalid = [](const std::string& text) {
         return text.empty() || text.find('\0') != text.npos;
     };
     const bool pair = op == CV_StdFsRename || op == CV_StdFsCopy;
-    if (invalid(name) || (pair && invalid(object(args[1]).text)))
+    if (invalid(name) || (pair && invalid(textOf(args[1]))))
         return resultArray(ctx, false, "invalid filesystem path");
     const fs::path path(name);
     std::error_code error;
@@ -208,14 +209,14 @@ CvValue files(CvContext* ctx, CvBuiltin op, const CvValue* args) {
         return stringArray(ctx, fields);
     }
     if (op == CV_StdFsAppendText) {
-        const auto& text = object(args[1]).text;
+        const auto& text = textOf(args[1]);
         std::ofstream output(path, std::ios::binary | std::ios::app);
         output.write(text.data(), std::streamsize(text.size()));
         output.close();
         if (!output) return resultArray(ctx, false, "cannot write " + name);
         return resultArray(ctx, true, std::to_string(text.size()));
     }
-    const fs::path target(object(args[1]).text);
+    const fs::path target(textOf(args[1]));
     if (op == CV_StdFsRename)
         fs::rename(path, target, error);
     else
@@ -233,7 +234,7 @@ CvValue someBytes(CvContext* ctx, std::span<const uint8_t> data) {
         bool previous;
         ~Restore() { ctx->inNative = previous; }
     } restore{ctx, ctx->inNative};
-    if (!ctx->inNative && ctx->needsCollection()) ctx->collect();
+    if (!ctx->inNative && ctx->heap.full()) ctx->collect();
     ctx->inNative = true;
     auto item = bytesValue(ctx, data);
     return cv_array(ctx, 1, &item);
@@ -337,8 +338,8 @@ CvValue decoded(CvContext* ctx, const std::optional<std::vector<uint8_t>>& data)
 } // namespace
 
 CvValue libraryBuiltin(CvContext* ctx, CvBuiltin op, const CvValue* args) {
-    auto text = [&](int i) -> const std::string& { return object(args[i]).text; };
-    auto bytes = [&](int i) -> const std::vector<uint8_t>& { return object(args[i]).bytes; };
+    auto text = [&](int i) -> const std::string& { return textOf(args[i]); };
+    auto bytes = [&](int i) -> const std::vector<uint8_t>& { return bytesOf(args[i]); };
     switch (op) {
     case CV_StdHash:
         return cv_int(hash(args[0]));
@@ -356,7 +357,7 @@ CvValue libraryBuiltin(CvContext* ctx, CvBuiltin op, const CvValue* args) {
     case CV_StdTextSplit:
         return stringArray(ctx, split(text(0), text(1)));
     case CV_StdTextJoin:
-        return stringValue(ctx, join(object(args[0]).values, text(1)));
+        return stringValue(ctx, join(valuesOf(args[0]), text(1)));
     case CV_StdTextReplace:
         return stringValue(ctx, replace(text(0), text(1), text(2)));
     case CV_StdTextTrim:
@@ -372,7 +373,7 @@ CvValue libraryBuiltin(CvContext* ctx, CvBuiltin op, const CvValue* args) {
     case CV_StdTextPoints:
         return points(ctx, text(0));
     case CV_StdTextFromPoints:
-        return fromPoints(ctx, object(args[0]).values);
+        return fromPoints(ctx, valuesOf(args[0]));
     case CV_StdTextFixed:
         return stringValue(ctx, fixed(args[0].f, args[1].i));
     case CV_StdTan:

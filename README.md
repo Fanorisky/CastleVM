@@ -21,7 +21,9 @@
 CastleVM is the virtual machine and runtime for the [Rook programming language](https://github.com/Fanorisky/RookLang). It runs Rook bytecode (`.rbc`) from the command line or inside your own C11 or C++20 application. The CastleVM toolkit includes:
 
 - **The `castlevm` command**, which runs, debugs, and profiles bytecode
-- **The interpreter**, which verifies a program before running it and can be embedded through a C or C++ API
+- **The JIT compiler**, which turns verified bytecode into x86-64 or ARM64 machine code, or into WebAssembly in a browser
+- **The interpreter**, for debugging, profiling, and other processors
+- **A C and C++ API** to embed the VM in another program
 - **The runtime library**, shared with native programs compiled by Rook, with garbage collection, async tasks, files, processes, regular expressions, and HTTP, TCP and WebSocket connections with TLS
 - **The plugin SDK**, a stable C ABI for native extensions
 
@@ -42,7 +44,7 @@ int main(void) {
 }
 ```
 
-This C program runs a bytecode file with a limit of one million VM instructions.
+This C program runs a bytecode file with a limit of one million VM instructions. Without a limit, the VM compiles functions to machine code.
 
 ## Building CastleVM
 
@@ -78,6 +80,7 @@ The last command prints `Hello from CastleVM!`. The [example](examples/assemble.
 | `castlevm program.rbc --debug` | Stop before the first source line |
 | `castlevm program.rbc --profile` | Print function counts, inclusive timings, and GC event details to stderr |
 | `castlevm program.rbc --limit 1000000` | Stop after a million VM instructions |
+| `castlevm program.rbc --interpret` | Run without the JIT compiler |
 
 The loader accepts RBC 1 through 9. The writer emits RBC 9. A successful run returns the integer result of `main`, or zero for a `Void` entry point. Use trusted programs and bindings. A verified program can still consume memory and call native code.
 

@@ -18,7 +18,7 @@ add_test(NAME profile_gc_assemble COMMAND profile_assemble "${gc_sample}")
 set_tests_properties(profile_gc_assemble PROPERTIES FIXTURES_SETUP gc_profile)
 add_test(NAME profile_gc_cli COMMAND castlevm "${gc_sample}" --profile)
 set_tests_properties(profile_gc_cli PROPERTIES FIXTURES_REQUIRED gc_profile
-    PASS_REGULAR_EXPRESSION "Castle GC event: heap_before=256 heap_after=1 reclaimed=255 pause_ms=[0-9][0-9.]*")
+    PASS_REGULAR_EXPRESSION "Castle GC event: heap_before=257 heap_after=1 reclaimed=256 pause_ms=[0-9][0-9.]*")
 add_test(NAME profile_gc_quiet COMMAND castlevm "${gc_sample}")
 set_tests_properties(profile_gc_quiet PROPERTIES FIXTURES_REQUIRED gc_profile
     FAIL_REGULAR_EXPRESSION "Castle GC event")
@@ -30,7 +30,7 @@ target_compile_features(process_probe PRIVATE c_std_11)
 add_executable(castle_tests runtime.cpp)
 target_link_libraries(castle_tests PRIVATE CastleVM::castle)
 add_dependencies(castle_tests process_probe)
-foreach(test codec bitwise versions float32 host platform reload reload_retry reload_suspended reload_rejected copy pairs native_frame heap buffers frames gcprofile stdlib library network streams listener handles threads)
+foreach(test codec bitwise names versions float32 host platform reload reload_retry reload_suspended reload_rejected copy pairs native_frame heap buffers frames gcprofile stdlib library network streams listener handles threads)
     add_test(NAME runtime_${test} COMMAND castle_tests ${test})
 endforeach()
 
