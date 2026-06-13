@@ -96,7 +96,94 @@ EM_JS(void, castleSocketFree, (int id), {
     all.delete(id);
 });
 
+EM_JS(int, castleFetchStart, (const char* method, const char* url, const char* fields, const char* data, int size), {
+    const all = globalThis.__castleFetches || (globalThis.__castleFetches = {next : 1, items : new Map()});
+    const item = {result : null, failure : null, stop : new AbortController()};
+    const bytes = (value) => new TextEncoder().encode(value);
+    const id = all.next++;
+    all.items.set(id, item);
+    const finish = (request) => fetch(request).then(async (response) => {
+        const parts = [];
+        let length = 0;
+        const reader = response.body && response.body.getReader();
+        while (reader) {
+            const {done, value} = await reader.read();
+            if (done) break;
+            length += value.length;
+            if (length > 16777216) throw new Error('response exceeds 16 MiB');
+            parts.push(value);
+        }
+        const body = new Uint8Array(length);
+        let at = 0;
+        for (const part of parts) { body.set(part, at); at += part.length; }
+        item.result = [bytes(String(response.status)), body];
+        response.headers.forEach((value, key) => item.result.push(bytes(key), bytes(value)));
+    }).catch((error) => {
+        // Browsers hide why a request failed, because the page may not know it.
+        item.failure = bytes(error instanceof TypeError
+            ? 'the browser could not finish the request. The server may be unreachable or not allow this page (CORS)'
+            : error.message);
+    });
+    try {
+        const texts = UTF8ToString(fields).split('\n');
+        const headers = [];
+        for (let i = 0; i + 1 < texts.length; i += 2) headers.push([texts[i], texts[i + 1]]);
+        const name = UTF8ToString(method);
+        const body = size ? HEAPU8.slice(data, data + size) : undefined;
+        finish(new Request(UTF8ToString(url), {method : name, headers, body, signal : item.stop.signal,
+                                               credentials : 'same-origin'}));
+    } catch (error) {
+        item.failure = bytes(error.message);
+    }
+    return id;
+});
+// Returns the number of parts, zero while the request runs, and -1 after a failure.
+EM_JS(int, castleFetchState, (int id), {
+    const item = globalThis.__castleFetches.items.get(id);
+    return item.failure ? -1 : item.result ? item.result.length : 0;
+});
+EM_JS(int, castleFetchSize, (int id, int part), {
+    const item = globalThis.__castleFetches.items.get(id);
+    return (item.failure || item.result[part]).length;
+});
+EM_JS(void, castleFetchTake, (int id, int part, char* target), {
+    const item = globalThis.__castleFetches.items.get(id);
+    HEAPU8.set(item.failure || item.result[part], target);
+});
+EM_JS(void, castleFetchFree, (int id), {
+    const items = globalThis.__castleFetches.items;
+    items.get(id).stop.abort();
+    items.delete(id);
+});
+
 namespace rook::net {
+BrowserRequest::BrowserRequest(const std::string& method, const std::string& url,
+                               const Strings& headers, const std::vector<uint8_t>& body,
+                               const std::string& ca) {
+    if (!ca.empty()) throw std::runtime_error("a browser cannot use a CA file");
+    // Validates the same way as the client of other platforms.
+    request(method, Url(url), headers, body);
+    std::string fields;
+    for (const auto& text : headers) fields += text + "\n";
+    id = castleFetchStart(method.c_str(), url.c_str(), fields.c_str(),
+                          reinterpret_cast<const char*>(body.data()), int(body.size()));
+}
+BrowserRequest::~BrowserRequest() {
+    castleFetchFree(id);
+}
+std::optional<Strings> BrowserRequest::response() {
+    const int parts = castleFetchState(id);
+    if (!parts) return std::nullopt;
+    auto part = [&](int index) {
+        std::string data(size_t(castleFetchSize(id, index)), '\0');
+        castleFetchTake(id, index, data.data());
+        return data;
+    };
+    if (parts < 0) throw std::runtime_error(part(0));
+    Strings reply{"ok"};
+    for (int i = 0; i < parts; ++i) reply.push_back(part(i));
+    return reply;
+}
 BrowserSocket::BrowserSocket(const std::string& url, const Strings& headers, const std::string& ca) {
     if (!ca.empty()) throw std::runtime_error("a browser cannot use a CA file");
     std::string protocols;
