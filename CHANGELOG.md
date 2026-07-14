@@ -4,6 +4,7 @@
 
 - Trust the certificates of Windows and Android in HTTPS and `wss` clients. They needed `SSL_CERT_FILE` or a CA file before. Connections on other systems share the parsed certificates.
 - Send HTTP requests of a browser build with `fetch`.
+- Name the right line when `Options::turns` stops an interpreted loop.
 
 ## 0.3.0
 

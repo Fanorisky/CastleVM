@@ -569,6 +569,15 @@ void nestedReload() {
     require(vm.run() == 42 && (vm.compiled() || vm.context().ticks == 7), "caller did not resume after nested reload");
     opts.limit = 6;
     reject([&] { VM(p, opts).run(); }, "instruction limit exceeded\n  at main (example.rook:1:1)");
+
+    auto endless = sample();
+    endless.functions[0].code = {{Op::Builtin, {0, 4, 5}, -1, -1, -1, CV_Present, {}},
+                                 {Op::Jump, {0, 5, 5}, -1, -1, -1, 1, {}}};
+    opts.limit = 0;
+    opts.turns = 100000;
+    opts.interpret = true;
+    reject([&] { VM(endless, opts).run(); },
+           "instruction limit exceeded\n  at main (example.rook:5:5)");
 }
 struct FrameMock : Mock {
     void finish() override {}

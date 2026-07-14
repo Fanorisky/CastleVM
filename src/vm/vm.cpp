@@ -878,7 +878,10 @@ template <bool observed> bool VM::resume(Position& at, CvSlot& output) {
                 break;
             case int(Op::Jump):
                 next = steps + k;
-                if (next <= step && pause()) return false;
+                if (next <= step && pause()) {
+                    publish();
+                    return false;
+                }
                 break;
             case int(Op::Unless):
                 if (!r[a].i) next = steps + k;
