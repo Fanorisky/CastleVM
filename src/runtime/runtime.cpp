@@ -889,10 +889,12 @@ CvValue cv_builtin(CvContext* c, int op, const CvValue* a) {
         return cv_int(c->heap.size());
     default:
         const bool stream = op >= CV_StdTcpConnect && op <= CV_StdWsSend;
-        if (stream || (op >= CV_StdProcessStart && op <= CV_StdHttpClose)) {
+        const bool process = op >= CV_StdProcessOpen && op <= CV_StdProcessStop;
+        if (stream || process || (op >= CV_StdProcessStart && op <= CV_StdHttpClose)) {
             // Handles that nothing refers to keep their connection until a collection.
             switch (op) {
             case CV_StdProcessStart:
+            case CV_StdProcessOpen:
             case CV_StdHttpStart:
             case CV_StdHttpListen:
             case CV_StdTcpConnect:
@@ -904,13 +906,15 @@ CvValue cv_builtin(CvContext* c, int op, const CvValue* a) {
                 break;
             }
             auto reply = stream ? detail::streamBuiltin(c, CvBuiltin(op), a)
-                         : op >= CV_StdHttpStart ? detail::httpBuiltin(c, CvBuiltin(op), a)
-                                               : detail::processBuiltin(c, CvBuiltin(op), a);
+                         : process || op < CV_StdHttpStart
+                             ? detail::processBuiltin(c, CvBuiltin(op), a)
+                             : detail::httpBuiltin(c, CvBuiltin(op), a);
             // A transport failure is a handled Result. Capture the calling task
             // before returning it, without printing URLs, argv or other payloads.
             if (c->options.profile && reply.tag == CV_ARRAY &&
                 textOf(detail::field(reply, 0)) == "error") {
-                const char* name = op >= CV_StdWsConnect   ? "WebSocket"
+                const char* name = process                 ? "process"
+                                   : op >= CV_StdWsConnect ? "WebSocket"
                                    : stream                 ? "TCP"
                                    : op >= CV_StdHttpStart ? "HTTP"
                                                            : "process";

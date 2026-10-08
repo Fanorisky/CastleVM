@@ -1080,6 +1080,52 @@ void stdlib() {
     require(display(ctx, cv_get(polled, 0)) == "done" && display(ctx, cv_get(polled, 1)) == "0",
             "asynchronous process did not complete successfully");
 
+    const auto echoFlag = cv_string(&ctx, "--echo"), nowhere = cv_string(&ctx, "");
+    const auto child = [&](CvValue flag, CvValue directory) {
+        const CvValue open[]{executable, cv_array(&ctx, 1, &flag), directory};
+        return cv_builtin(&ctx, CV_StdProcessOpen, open);
+    };
+    const auto echo = child(echoFlag, nowhere);
+    require(display(ctx, cv_get(echo, 0)) == "ok", "two-way process launch failed");
+    const auto id = cv_get(echo, 1);
+    std::vector<uint8_t> sent(300000);
+    for (size_t i = 0; i < sent.size(); ++i) sent[i] = uint8_t(i * 7);
+    const CvValue write[]{id, cv_bytes(&ctx, int(sent.size()), sent.data()), cv_bool(false)};
+    require(display(ctx, cv_get(cv_builtin(&ctx, CV_StdProcessWrite, write), 0)) == "ok", "write");
+    std::string received, state, code, complaint;
+    const auto listen = [&](auto enough) {
+        for (int i = 0; i < 5000 && !enough(); ++i) {
+            const auto reply = cv_builtin(&ctx, CV_StdProcessRead, &id);
+            state = display(ctx, cv_get(reply, 0));
+            code = display(ctx, cv_get(reply, 1));
+            received += display(ctx, cv_get(reply, 2));
+            complaint += display(ctx, cv_get(reply, 3));
+            if (state == "running") std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+    };
+    listen([&] { return received.size() >= 290000; });
+    require(state == "running" && received.size() >= 290000, "reading while the process runs");
+    const CvValue last[]{id, cv_bytes(&ctx, 0, nullptr), cv_bool(true)};
+    cv_builtin(&ctx, CV_StdProcessWrite, last);
+    require(display(ctx, cv_get(cv_builtin(&ctx, CV_StdProcessWrite, write), 0)) == "error",
+            "write after the end");
+    listen([&] { return state == "done"; });
+    require(code == "7" && complaint == "end" &&
+                received == std::string(sent.begin(), sent.end()),
+            "two-way process output");
+    require(display(ctx, cv_get(cv_builtin(&ctx, CV_StdProcessRead, &id), 0)) == "error",
+            "ended process keeps no handle");
+    const auto stopped = cv_get(child(echoFlag, nowhere), 1);
+    cv_builtin(&ctx, CV_StdProcessStop, &stopped);
+    require(display(ctx, cv_get(cv_builtin(&ctx, CV_StdProcessRead, &stopped), 0)) == "error",
+            "stopped process");
+    require(display(ctx, cv_get(child(echoFlag, cv_string(&ctx, "/no/such/folder")), 0)) == "error",
+            "missing directory");
+    const auto closed = cv_get(child(cv_string(&ctx, "--fail"), nowhere), 1);
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    const CvValue late[]{closed, write[1], cv_bool(false)};
+    cv_builtin(&ctx, CV_StdProcessWrite, late);
+
     auto p = sample();
     p.functions[0].code[0] = {Op::Builtin, {}, 0, -1, -1, CV_StdUnixMillis, {}};
     const auto encoded = encode(p);

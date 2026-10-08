@@ -2,6 +2,7 @@
 #include "rook/host.hpp"
 #include "threads.hpp"
 #include "values.hpp"
+#include <algorithm>
 #include <cstdint>
 #include <string>
 #include <unordered_map>
@@ -19,12 +20,20 @@ namespace rook {
 struct ProcessState {
     HeapObject* owner = nullptr;
     HANDLE child = nullptr;
-    HANDLE stdoutRead = nullptr, stderrRead = nullptr;
+    // Closing the job ends the child with every process it started.
+    HANDLE job = nullptr;
+    HANDLE stdinWrite = nullptr, stdoutRead = nullptr, stderrRead = nullptr;
     bool reaped = false;
+    bool finishing = false;
     DWORD status = 0;
-    std::vector<uint8_t> output, diagnostics;
+    std::vector<uint8_t> input, output, diagnostics;
 
     ~ProcessState() {
+        if (stdinWrite) CloseHandle(stdinWrite);
+        if (job) {
+            TerminateJobObject(job, 1);
+            CloseHandle(job);
+        }
         if (stdoutRead) CloseHandle(stdoutRead);
         if (stderrRead) CloseHandle(stderrRead);
         if (!child) return;
@@ -161,17 +170,18 @@ class Handle {
     }
 };
 
-bool makePipe(Handle& reader, Handle& writer) {
+// The child inherits the other end. A pipe for its input gives our end first too.
+bool makePipe(Handle& kept, Handle& given, bool writing = false) {
     SECURITY_ATTRIBUTES attributes{sizeof(SECURITY_ATTRIBUTES), nullptr, TRUE};
     HANDLE read = nullptr, write = nullptr;
-    if (!CreatePipe(&read, &write, &attributes, 0)) return false;
-    if (!SetHandleInformation(read, HANDLE_FLAG_INHERIT, 0)) {
+    if (!CreatePipe(&read, &write, &attributes, writing ? 65536 : 0)) return false;
+    if (!SetHandleInformation(writing ? write : read, HANDLE_FLAG_INHERIT, 0)) {
         CloseHandle(read);
         CloseHandle(write);
         return false;
     }
-    reader = Handle(read);
-    writer = Handle(write);
+    kept = Handle(writing ? write : read);
+    given = Handle(writing ? read : write);
     return true;
 }
 
@@ -233,18 +243,38 @@ bool collectArguments(CvContext* ctx, const CvValue* args, std::vector<std::stri
 }
 
 bool launch(const std::vector<std::string>& storage, Handle& child, Handle& stdoutRead,
-            Handle& stderrRead, std::string& error) {
+            Handle& stderrRead, std::string& error, Handle* stdinWrite = nullptr,
+            Handle* job = nullptr, const std::string& directory = {}) {
     std::lock_guard launching(processLaunch());
     Handle stdoutWrite, stderrWrite;
     if (!makePipe(stdoutRead, stdoutWrite) || !makePipe(stderrRead, stderrWrite)) {
         error = "cannot create process pipe: " + systemMessage(GetLastError());
         return false;
     }
+    Handle stdinRead;
+    if (stdinWrite) {
+        DWORD mode = PIPE_READMODE_BYTE | PIPE_NOWAIT;
+        if (!makePipe(*stdinWrite, stdinRead, true) ||
+            !SetNamedPipeHandleState(stdinWrite->get(), &mode, nullptr, nullptr)) {
+            error = "cannot create process pipe: " + systemMessage(GetLastError());
+            return false;
+        }
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
+        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        *job = Handle(CreateJobObjectW(nullptr, nullptr));
+        if (!job->get() || !SetInformationJobObject(job->get(), JobObjectExtendedLimitInformation,
+                                                    &limits, sizeof limits)) {
+            error = "cannot prepare process: " + systemMessage(GetLastError());
+            return false;
+        }
+    }
     std::wstring application;
     std::wstring line;
+    std::wstring folder;
     try {
         application = resolveExecutable(storage.front());
         line = commandLine(storage);
+        folder = wide(directory);
     } catch (const std::exception& ex) {
         error = ex.what();
         return false;
@@ -252,22 +282,30 @@ bool launch(const std::vector<std::string>& storage, Handle& child, Handle& stdo
     STARTUPINFOW startup{};
     startup.cb = sizeof startup;
     startup.dwFlags = STARTF_USESTDHANDLES;
-    startup.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+    startup.hStdInput = stdinWrite ? stdinRead.get() : GetStdHandle(STD_INPUT_HANDLE);
     startup.hStdOutput = stdoutWrite.get();
     startup.hStdError = stderrWrite.get();
     PROCESS_INFORMATION info{};
     std::vector<wchar_t> mutableLine(line.begin(), line.end());
     mutableLine.push_back(L'\0');
-    BOOL created = CreateProcessW(application.c_str(), mutableLine.data(), nullptr, nullptr, TRUE, 0,
-                                  nullptr, nullptr, &startup, &info);
+    BOOL created = CreateProcessW(application.c_str(), mutableLine.data(), nullptr, nullptr, TRUE,
+                                  job ? CREATE_SUSPENDED | CREATE_NO_WINDOW : 0, nullptr,
+                                  folder.empty() ? nullptr : folder.c_str(), &startup, &info);
     stdoutWrite.close();
     stderrWrite.close();
     if (!created) {
         error = "cannot launch " + storage.front() + ": " + systemMessage(GetLastError());
         return false;
     }
-    CloseHandle(info.hThread);
     child = Handle(info.hProcess);
+    if (job && (!AssignProcessToJobObject(job->get(), info.hProcess) ||
+                ResumeThread(info.hThread) == DWORD(-1))) {
+        error = "cannot launch " + storage.front() + ": " + systemMessage(GetLastError());
+        CloseHandle(info.hThread);
+        TerminateProcess(info.hProcess, 1);
+        return false;
+    }
+    CloseHandle(info.hThread);
     return true;
 }
 
@@ -377,11 +415,107 @@ CvValue pollProcess(CvContext* ctx, const CvValue* args) {
     return stringArray(ctx, response);
 }
 
+void flushInput(ProcessState& process) {
+    size_t sent = 0;
+    bool open = process.stdinWrite != nullptr;
+    while (open && sent < process.input.size()) {
+        // A pipe that does not wait takes a whole block or nothing.
+        const auto size = DWORD(std::min<size_t>(process.input.size() - sent, 4096));
+        DWORD count = 0;
+        if (!WriteFile(process.stdinWrite, process.input.data() + sent, size, &count, nullptr))
+            open = false;
+        else if (!count)
+            break;
+        sent += count;
+    }
+    if (open) process.input.erase(process.input.begin(), process.input.begin() + ptrdiff_t(sent));
+    if (process.stdinWrite && (!open || (process.finishing && process.input.empty()))) {
+        CloseHandle(process.stdinWrite);
+        process.stdinWrite = nullptr;
+    }
+    if (!process.stdinWrite) process.input.clear();
+}
+
+CvValue openProcess(CvContext* ctx, const CvValue* args) {
+    std::vector<std::string> storage;
+    CvValue error;
+    if (!collectArguments(ctx, args, storage, error)) return error;
+    const auto& directory = textOf(args[2]);
+    if (directory.find('\0') != directory.npos)
+        return resultArray(ctx, false, "invalid directory");
+
+    if (!ctx->processes) ctx->processes = std::make_shared<ProcessRegistry>();
+    auto process = std::make_unique<ProcessState>();
+    Handle child, job, stdinWrite, stdoutRead, stderrRead;
+    std::string message;
+    if (!launch(storage, child, stdoutRead, stderrRead, message, &stdinWrite, &job, directory))
+        return resultArray(ctx, false, message);
+    process->child = child.release();
+    process->job = job.release();
+    process->stdinWrite = stdinWrite.release();
+    process->stdoutRead = stdoutRead.release();
+    process->stderrRead = stderrRead.release();
+    const std::string response[] = {"ok", nextProcess()};
+    auto reply = stringArray(ctx, response);
+    process->owner = &object(field(reply, 1));
+    ctx->processes->running.emplace(response[1], std::move(process));
+    return reply;
+}
+
+ProcessState* findProcess(CvContext* ctx, const std::string& handle) {
+    if (!ctx->processes) return nullptr;
+    auto found = ctx->processes->running.find(handle);
+    return found == ctx->processes->running.end() ? nullptr : found->second.get();
+}
+
+CvValue writeProcess(CvContext* ctx, const CvValue* args) {
+    auto* process = findProcess(ctx, textOf(args[0]));
+    if (!process) return resultArray(ctx, false, "the process has ended");
+    const auto& data = bytesOf(args[1]);
+    if (process->finishing || (!process->stdinWrite && !data.empty()))
+        return resultArray(ctx, false, "the input of the process is closed");
+    process->input.insert(process->input.end(), data.begin(), data.end());
+    process->finishing = args[2].i != 0;
+    flushInput(*process);
+    return resultArray(ctx, true, "");
+}
+
+CvValue readProcess(CvContext* ctx, const CvValue* args) {
+    const auto& handle = textOf(args[0]);
+    auto* process = findProcess(ctx, handle);
+    if (!process) return resultArray(ctx, false, "the process has ended");
+    flushInput(*process);
+    if (drainPipe(process->stdoutRead, process->output, 64) == Drain::Failed ||
+        drainPipe(process->stderrRead, process->diagnostics, 64) == Drain::Failed) {
+        ctx->processes->running.erase(handle);
+        return resultArray(ctx, false, "cannot read from the process");
+    }
+    if (!process->stdoutRead && !process->stderrRead &&
+        WaitForSingleObject(process->child, 0) == WAIT_OBJECT_0) {
+        process->reaped = true;
+        if (!GetExitCodeProcess(process->child, &process->status)) process->status = 255;
+    }
+    const std::string response[] = {process->reaped ? "done" : "running",
+                                    std::to_string(process->status), rawString(process->output),
+                                    rawString(process->diagnostics)};
+    if (!process->reaped && process->output.empty() && process->diagnostics.empty())
+        ctx->waitingForIO = true;
+    process->output.clear();
+    process->diagnostics.clear();
+    if (process->reaped) ctx->processes->running.erase(handle);
+    return stringArray(ctx, response);
+}
+
 } // namespace
 
 CvValue processBuiltin(CvContext* ctx, CvBuiltin op, const CvValue* args) {
     if (op == CV_StdProcessRun) return runProcess(ctx, args);
     if (op == CV_StdProcessStart) return startProcess(ctx, args);
-    return pollProcess(ctx, args);
+    if (op == CV_StdProcessPoll) return pollProcess(ctx, args);
+    if (op == CV_StdProcessOpen) return openProcess(ctx, args);
+    if (op == CV_StdProcessWrite) return writeProcess(ctx, args);
+    if (op == CV_StdProcessRead) return readProcess(ctx, args);
+    if (ctx->processes) ctx->processes->running.erase(textOf(args[0]));
+    return cv_void();
 }
 } // namespace rook::detail
