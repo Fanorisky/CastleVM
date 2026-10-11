@@ -38,6 +38,7 @@ struct Options {
     using Factory = std::unique_ptr<Platform> (*)(const Options&);
     Factory platformFactory = nullptr;
     bool headless = false, profile = false, debug = false;
+    bool debugJson = false; // The debugger talks to an editor instead of a person.
     uint64_t limit = 0, frames = 0;
     // Loop iterations and calls before the program fails, zero for any number. It slows a page
     // down far less than limit. The host can set CvHot::turns again after every frame.
@@ -63,7 +64,7 @@ struct Frame {
     int fn;
     CvSlot* regs;
     int segment;
-    std::vector<bool> written{}; // Registers with a value, for the debugger.
+    std::vector<uint32_t> written{}; // When each register got its value, for the debugger.
 };
 class Registers {
     std::vector<std::unique_ptr<CvSlot[]>> segments;

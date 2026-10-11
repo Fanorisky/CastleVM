@@ -71,6 +71,22 @@ A closure holds its captured bindings in an object. Mutable captures use shared 
 
 A frame-boundary reload needs matching files, declarations, class layouts and signatures. Any change to these requires a restart. If the changed code belongs to an active function or a suspended coroutine, the VM keeps the new program and retries at later frames, at most every 250 ms. A newer program replaces the waiting one, and a failed compile discards it. A function that never returns, such as the main loop, cannot be replaced while it runs.
 
+## Debugger protocol
+
+`--debug --json` reads one command per line from standard input. Every answer is one line on standard error that starts with the byte `0x1E`, followed by JSON. Other lines belong to the program, which stops before its first line with the reason `start`.
+
+| Command | Action |
+| --- | --- |
+| `lines 4,12 PATH` | Replace the breakpoints of a file. `lines - PATH` removes them. The answer `lines` has the line where each one landed, zero without code |
+| `only DIR` | Steps stay in the files of this folder |
+| `c`, `s`, `n`, `o` | Continue, step, step over calls, step out. The answer is `running` |
+| `pause` | Stop at the next line of the program |
+| `vars N` | Variables of a frame, zero for the newest |
+| `open ID FROM` | What a value with an `id` holds, up to 100 items from position `FROM` |
+| `q`, or the end of the input | End the program |
+
+`lines`, `only`, `pause` and `q` also work while the program runs. A stop sends `paused` with a `reason` (`start`, `breakpoint`, `step`, `pause` or `error`), a `message` and the `stack`, newest frame first. An `id` is valid until the program goes on. Worker threads do not stop.
+
 ## Machine code
 
 The VM compiles each function to machine code when it is first called, on x86-64 under Linux and Windows and on ARM64 under Linux and Android. The compiler builds a graph of typed values from the verified bytecode, inlines calls, removes repeated checks and loads, moves loop invariants, keeps small objects out of the heap when their identity cannot escape, and assigns registers over the whole function. It has no external dependency.
@@ -101,7 +117,7 @@ A program can run 256 workers at a time, each with an 8 MiB stack. When a contex
 
 ## Application options
 
-Pass application arguments after the standalone `--` separator to the CLI or a generated native executable. The runtime preserves all following strings in `Options::applicationArgs`, including strings that resemble runtime flags. C++ hosts can populate the same field directly.
+Pass application arguments to the CLI or a generated native executable. Words without a dash in front go to the program, and so does everything after the standalone `--` separator. The runtime preserves all following strings in `Options::applicationArgs`, including strings that resemble runtime flags. C++ hosts can populate the same field directly.
 
 Application builtins run with the host process's filesystem and environment permissions, and file paths resolve from its working directory. In Rook 0.2, `process.run` returns a lazy task. Its first resume launches the executable without a shell. The child inherits the current working directory and environment. Polling captures stdout and stderr as bytes. Use `process.runBlocking` to drive the task to completion in synchronous code. A process terminated by a signal is reported as `128 + signal number`. Run trusted bytecode.
 

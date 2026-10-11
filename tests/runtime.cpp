@@ -949,6 +949,10 @@ void stdlib() {
     require(opts.renderer == "custom" && !opts.headless && !opts.debug &&
                 opts.applicationArgs == std::vector<std::string>{"first", "--headless", "--debug"},
             "application args were not separated from runtime flags");
+    Options plain;
+    parseOptions(plain, {"folder", "--headless", "--", "-x"});
+    require(plain.headless && plain.applicationArgs == std::vector<std::string>{"folder", "-x"},
+            "words without a dash belong to the program");
 
     CvContext ctx;
     ctx.options = opts;

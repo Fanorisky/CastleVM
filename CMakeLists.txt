@@ -61,7 +61,7 @@ else()
 endif()
 
 add_library(castle STATIC
-    src/vm/embed.cpp src/vm/program.cpp src/vm/bytecode.cpp src/vm/verify.cpp src/vm/vm.cpp
+    src/vm/embed.cpp src/vm/program.cpp src/vm/bytecode.cpp src/vm/verify.cpp src/vm/debugger.cpp src/vm/vm.cpp
     src/native/analysis.cpp src/native/arrays.cpp src/native/ranges.cpp
     src/jit/build.cpp src/jit/optimize.cpp src/jit/allocate.cpp src/jit/x64.cpp src/jit/arm64.cpp
     src/jit/engine.cpp src/jit/memory.cpp src/jit/wasm.cpp)

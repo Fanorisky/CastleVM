@@ -140,7 +140,7 @@ void parseOptions(Options& o, const std::vector<std::string>& args, bool allowDe
     for (size_t i = 0; i < args.size(); ++i) {
         auto& flag = args[i];
         if (flag == "--") {
-            o.applicationArgs.assign(args.begin() + i + 1, args.end());
+            o.applicationArgs.insert(o.applicationArgs.end(), args.begin() + i + 1, args.end());
             break;
         }
         auto arg = [&]() -> const std::string& {
@@ -160,6 +160,8 @@ void parseOptions(Options& o, const std::vector<std::string>& args, bool allowDe
             o.headless = true;
         else if (allowDebug && flag == "--debug")
             o.debug = true;
+        else if (o.debug && flag == "--json")
+            o.debugJson = true;
         else if (flag == "--profile")
             o.profile = true;
         else if (flag == "--interpret")
@@ -182,6 +184,8 @@ void parseOptions(Options& o, const std::vector<std::string>& args, bool allowDe
             o.input = arg();
         else if (flag == "--assets")
             o.assets = arg();
+        else if (!flag.starts_with("-"))
+            o.applicationArgs.push_back(flag);
         else
             throw std::runtime_error("unknown option: " + flag);
     }
@@ -214,7 +218,6 @@ std::string displayName(std::string_view text) {
 }
 } // namespace rook
 namespace rook::detail {
-namespace {
 // Frame names preserve the source operation in bytecode and emitted C.
 std::string_view taskName(std::string_view name, std::string_view method) {
     constexpr std::string_view marker = "$task$";
@@ -224,6 +227,7 @@ std::string_view taskName(std::string_view name, std::string_view method) {
     name.remove_suffix(method.size());
     return name;
 }
+namespace {
 HeapObject* taskReceiver(CvContext* ctx, int record, int method) {
     if (ctx->module.functions[ctx->site(record).function].task != method) return nullptr;
     return static_cast<HeapObject*>(ctx->calls[record].self);

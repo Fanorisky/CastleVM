@@ -33,6 +33,8 @@ inline CvArray& arrayOf(CvValue v) {
 inline Elements valuesOf(CvValue v) {
     return Elements(arrayOf(v));
 }
+// The source name of a task when the function is this method of it, empty otherwise.
+std::string_view taskName(std::string_view name, std::string_view method);
 CvValue field(CvValue container, int64_t index);
 void setField(CvValue container, int64_t index, CvValue value);
 CvValue handle(CvContext&, HeapObject* parent);

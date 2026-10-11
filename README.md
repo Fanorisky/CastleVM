@@ -78,6 +78,7 @@ The last command prints `Hello from CastleVM!`. The [example](examples/assemble.
 | `castlevm --version` | Show the runtime version and highest supported RBC version |
 | `castlevm program.rbc` | Execute the entry function |
 | `castlevm program.rbc --debug` | Stop before the first source line |
+| `castlevm program.rbc --debug --json` | Let an editor [drive the debugger](docs/runtime.md#debugger-protocol) |
 | `castlevm program.rbc --profile` | Print function counts, inclusive timings, and GC event details to stderr |
 | `castlevm program.rbc --limit 1000000` | Stop after a million VM instructions |
 | `castlevm program.rbc --interpret` | Run without the JIT compiler |

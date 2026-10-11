@@ -1,4 +1,5 @@
 #include "rook/vm.hpp"
+#include "debugger.hpp"
 #include "../jit/engine.hpp"
 #include "../runtime/values.hpp"
 #include "../runtime/plugin.hpp"
@@ -16,74 +17,6 @@
 #include <sstream>
 
 namespace rook {
-struct VM::Debugger {
-    std::set<std::pair<int, int>> breaks;
-    bool step = true;
-    int depth = 0;
-    Loc last{-1, 0, 0};
-    size_t stack = 0;
-    void visit(const Program& p, const CvContext& ctx, Loc here) {
-        const auto& frame = ctx.stack.back();
-        if (here.file == last.file && here.line == last.line && stack == ctx.stack.size()) return;
-        last = here;
-        stack = ctx.stack.size();
-        if ((!step || (depth && int(stack) > depth)) && !breaks.contains({here.file, here.line}))
-            return;
-        const auto& fn = p.functions[frame.fn];
-        std::cerr << p.files[here.file] << ":" << here.line << " in " << fn.name << "\n";
-        for (;;) {
-            std::cerr << "(castle) ";
-            std::string line;
-            if (!std::getline(std::cin, line)) {
-                step = false;
-                breaks.clear();
-                return;
-            }
-            std::istringstream in(line);
-            std::string cmd;
-            in >> cmd;
-            if (cmd == "c" || cmd == "continue") {
-                step = false;
-                return;
-            }
-            if (cmd == "s" || cmd == "step" || cmd == "n" || cmd == "next") {
-                step = true;
-                depth = cmd[0] == 'n' ? int(stack) : 0;
-                return;
-            }
-            if (cmd == "q" || cmd == "quit") throw std::runtime_error("debugger quit");
-            if (cmd == "bt") {
-                std::cerr << ctx.trace() << "\n";
-                continue;
-            }
-            if (cmd == "p" || cmd == "print" || cmd == "locals") {
-                std::string name;
-                in >> name;
-                for (size_t i = 0; i < fn.regs.size(); ++i)
-                    if (!fn.regs[i].name.empty() && (name.empty() || fn.regs[i].name == name) &&
-                        frame.written[i])
-                        std::cerr << fn.regs[i].name << " = "
-                                  << display(ctx, boxed(frame.regs[i], tagFor(fn.regs[i].type)))
-                                  << "\n";
-                continue;
-            }
-            if (cmd == "b" || cmd == "break") {
-                int target;
-                if (in >> target && target > 0) {
-                    breaks.emplace(here.file, target);
-                    std::cerr << "breakpoint at " << target << "\n";
-                } else
-                    std::cerr << "usage: break LINE\n";
-                continue;
-            }
-            if (cmd == "clear") {
-                breaks.clear();
-                continue;
-            }
-            std::cerr << "step, next, break LINE, clear, continue, print NAME, locals, bt, quit\n";
-        }
-    }
-};
 // A verified candidate whose layout fits, waiting for its changed code to go idle.
 struct VM::PendingReload {
     Program program;
@@ -340,7 +273,7 @@ VM::VM(Program program, Options opts) {
     for (const auto& fn : program.externals)
         if (fn.name.starts_with(plugin::prefix))
             cv_plugin_require(&ctx, fn.name.c_str(), plugin::signature(fn).c_str());
-    if (ctx.options.debug) debugger = std::make_unique<Debugger>();
+    if (ctx.options.debug) debugger = std::make_unique<Debugger>(ctx.options.debugJson);
     install(std::make_shared<Image>(std::move(program), !counted(ctx.options)));
 }
 VM::VM(std::shared_ptr<const Image> shared, const Options& opts) {
@@ -524,6 +457,7 @@ void VM::reloadAtFrame() {
         auto next = std::make_shared<Image>(std::move(pending->program), !counted(ctx.options),
                                             host ? image.get() : nullptr);
         install(next);
+        if (debugger) debugger->reloaded(image->p);
         if (host) host->shared->replace(image->p, image->first);
         pending.reset();
         std::cerr << "[rook] reloaded at frame boundary\n";
@@ -551,6 +485,7 @@ int VM::run() {
         ctx.finish();
         return image->p.functions[entry].result == "Int" ? int(result.i) : 0;
     } catch (const std::exception& e) {
+        if (debugger) debugger->fail(image->p, ctx, e.what());
         throw std::runtime_error(std::string("runtime error: ") + e.what() + ctx.trace());
     }
 }
@@ -605,8 +540,8 @@ template <bool observed> CASTLE_INLINE inline CvSlot* VM::enter(int target) {
     (++ctx.top)->site = 0;
     if (observed && ctx.options.debug) {
         auto& written = ctx.stack.back().written;
-        written.assign(size_t(fn.registers), false);
-        std::fill_n(written.begin(), fn.params, true);
+        written.assign(size_t(fn.registers), 0);
+        std::fill_n(written.begin(), fn.params, 1);
     }
     return regs;
 }
@@ -730,7 +665,7 @@ template <bool observed> bool VM::resume(Position& at, CvSlot& output) {
                 cv_tick(&ctx, ctx.top, step->site);
                 if (debugger) {
                     debugger->visit(image->p, ctx, image->p.functions[function].code[size_t(step - steps)].loc);
-                    if (step->a >= 0) ctx.stack.back().written[step->a] = true;
+                    if (step->a >= 0) ctx.stack.back().written[step->a] = ++debugger->writes;
                 }
             } else {
                 ++ticks;
