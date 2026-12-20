@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Add verified binary32 arithmetic and the `CV_FLOAT32` host value. The writer emits RBC 4 and the loader accepts RBC 1 through 4.
+- Reuse small register blocks and reclaimed object storage within each VM.
+- Specialize instruction dispatch and verified copy operations while keeping profiling, debugging and instruction budgets precise.
+- Support native frame buffers and stack headroom checks for compiled Rook code.
+
 ## 1.0.0
 
 CastleVM runs verified register bytecode on Linux and exposes a runtime for C11 and C++20 hosts.

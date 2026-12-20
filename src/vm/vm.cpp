@@ -219,6 +219,9 @@ template <bool observed> CvValue VM::call(int id, const CvValue* args) {
         case Op::Float:
             r[a] = cv_float(std::bit_cast<double>(k));
             break;
+        case Op::Float32:
+            r[a] = cv_float32(std::bit_cast<float>(uint32_t(k)));
+            break;
         case Op::Bool:
             r[a] = cv_bool(int(k));
             break;
@@ -230,6 +233,9 @@ template <bool observed> CvValue VM::call(int id, const CvValue* args) {
             break;
         case Op::Widen:
             r[a] = cv_float(double(r[b].i));
+            break;
+        case Op::WidenF32:
+            r[a] = cv_float(double(r[b].f32));
             break;
         case Op::AddI:
             r[a] = cv_add(r[b], r[c]);
@@ -252,17 +258,32 @@ template <bool observed> CvValue VM::call(int id, const CvValue* args) {
         case Op::AddF:
             r[a] = cv_float(r[b].f + r[c].f);
             break;
+        case Op::AddF32:
+            r[a] = cv_float32(r[b].f32 + r[c].f32);
+            break;
         case Op::SubF:
             r[a] = cv_float(r[b].f - r[c].f);
+            break;
+        case Op::SubF32:
+            r[a] = cv_float32(r[b].f32 - r[c].f32);
             break;
         case Op::MulF:
             r[a] = cv_float(r[b].f * r[c].f);
             break;
+        case Op::MulF32:
+            r[a] = cv_float32(r[b].f32 * r[c].f32);
+            break;
         case Op::DivF:
             r[a] = cv_fdiv(r[b], r[c]);
             break;
+        case Op::DivF32:
+            r[a] = cv_fdiv32(r[b], r[c]);
+            break;
         case Op::NegF:
             r[a] = cv_float(-r[b].f);
+            break;
+        case Op::NegF32:
+            r[a] = cv_float32(-r[b].f32);
             break;
         case Op::Concat:
             r[a] = cv_concat(&ctx, r[b], r[c]);
@@ -279,8 +300,14 @@ template <bool observed> CvValue VM::call(int id, const CvValue* args) {
         case Op::LessF:
             r[a] = cv_bool(r[b].f < r[c].f);
             break;
+        case Op::LessF32:
+            r[a] = cv_bool(r[b].f32 < r[c].f32);
+            break;
         case Op::LeF:
             r[a] = cv_bool(r[b].f <= r[c].f);
+            break;
+        case Op::LeF32:
+            r[a] = cv_bool(r[b].f32 <= r[c].f32);
             break;
         case Op::Not:
             r[a] = cv_bool(!r[b].i);

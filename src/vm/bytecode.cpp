@@ -1,3 +1,4 @@
+#include "rook/castle.h"
 #include "rook/program.hpp"
 #include <bit>
 #include <iomanip>
@@ -112,7 +113,8 @@ struct Reader {
             f.code.resize(count(sizeof(Ins), 1000000));
             for (auto& ins : f.code) {
                 ins.op = Op(number<uint8_t>());
-                if ((version < 3 && ins.op >= Op::Extend) ||
+                if ((version < 4 && ins.op >= Op::Float32) ||
+                    (version < 3 && ins.op >= Op::Extend) ||
                     (version < 2 && ins.op >= Op::Dispatch))
                     bad();
                 ins.loc = location();
@@ -120,6 +122,7 @@ struct Reader {
                 ins.b = number();
                 ins.c = number();
                 ins.imm = number<int64_t>();
+                if (version < 4 && ins.op == Op::Builtin && ins.imm >= CV_ToFloat32) bad();
                 indices(ins.args);
             }
         }
@@ -217,6 +220,9 @@ void disassemble(const Program& p, std::ostream& out) {
                 break;
             case Op::Float:
                 out << " " << std::bit_cast<double>(ins.imm);
+                break;
+            case Op::Float32:
+                out << " " << std::bit_cast<float>(uint32_t(ins.imm));
                 break;
             case Op::Builtin:
                 out << " " << builtins()[ins.imm].name;

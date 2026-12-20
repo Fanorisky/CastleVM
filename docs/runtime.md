@@ -10,13 +10,14 @@ A `rook::Program` contains typed registers, bytecode, and the metadata needed fo
 | --- | --- | --- | --- |
 | RBC 1 | Yes | No | Register instructions and virtual methods |
 | RBC 2 | Yes | No | Interface metadata, contract tables, and `Dispatch` |
-| RBC 3 | Yes | Yes | `Extend` preserves object identity during derived construction |
+| RBC 3 | Yes | No | `Extend` preserves object identity during derived construction |
+| RBC 4 | Yes | Yes | Binary32 literals, conversions, arithmetic, and comparisons |
 
 `rook::load` verifies the input and records the file version in `Program::inputVersion`. The disassembler shows that version. Saving a loaded program writes the latest format and keeps its instructions.
 
 ## File layout
 
-The [codec](../src/vm/bytecode.cpp) writes little-endian integers. Table lengths and string byte lengths are unsigned 32-bit integers. Strings contain no trailing terminator or embedded NUL. The header for RBC 3 is `52 42 43 00 03 00 00 00`.
+The [codec](../src/vm/bytecode.cpp) writes little-endian integers. Table lengths and string byte lengths are unsigned 32-bit integers. Strings contain no trailing terminator or embedded NUL. The header for RBC 4 is `52 42 43 00 04 00 00 00`.
 
 | Section | Contents, in order |
 | --- | --- |
@@ -30,6 +31,12 @@ The [codec](../src/vm/bytecode.cpp) writes little-endian integers. Table lengths
 A slot stores a type and name. Arguments occupy the first registers. Instance methods receive `this` in register zero. A source location contains three 32-bit integers for the file index, line, and column. Each instruction has an 8-bit opcode, location, three 32-bit operands, a 64-bit immediate, and a list of argument registers.
 
 The ordinal positions in [program.hpp](../include/rook/program.hpp) and [builtins.inc](../include/rook/builtins.inc) are part of the format. Keep existing IDs stable when adding operations. An `Extend` instruction reads a base instance, appends the fields introduced by its subclass, and returns the same object with the new class ID. A mismatched runtime class stops execution.
+
+## Floating-point values
+
+`Float` uses IEEE 754 binary64. `Float32` uses binary32. The `Float32` opcode stores the 32-bit bit pattern in the low half of the immediate and requires the upper half to be zero. `WidenF32` converts a binary32 operand to binary64 exactly. The `float32` builtin rounds a binary64 input at the conversion site. Arithmetic instructions for binary32 round their results before the next operation. Both formats trap on division by either signed zero.
+
+A C host reads `CV_FLOAT` from `CvValue.f` and `CV_FLOAT32` from `CvValue.f32`. Return `cv_float32(value)` from a binding declared with a binary32 result. The tags for existing values keep their numeric IDs. Only strings, arrays and objects are managed references.
 
 ## Verification and resource limits
 
