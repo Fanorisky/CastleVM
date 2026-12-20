@@ -75,9 +75,11 @@ struct CvContext {
     size_t threshold = 256, slots = 0;
     size_t stringBytes = 0;
     bool inNative = false;
-    bool canEnter(int fn) const {
-        return stack.size() < 256 && slots + module.functions[fn].registers <= 4194304;
+    bool stackFits(size_t frames, size_t registers) const {
+        return frames <= 256 && stack.size() <= 256 - frames && registers <= 4194304 &&
+               slots <= 4194304 - registers;
     }
+    bool canEnter(int fn) const { return stackFits(1, module.functions[fn].registers); }
     void tick(rook::Loc at) {
         auto& frame = stack.back();
         frame.loc = at;

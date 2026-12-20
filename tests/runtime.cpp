@@ -199,6 +199,9 @@ void frames() {
     auto* nested = cv_enter(&ctx, 1, nullptr);
     nested[2] = cv_array(&ctx, 0, nullptr);
     require(outer != nested && ctx.slots == 8, "overlapping frames");
+    require(cv_stack_fits(&ctx, 254, 4194296) && !cv_stack_fits(&ctx, 255, 0) &&
+                !cv_stack_fits(&ctx, 1, 4194297) && !cv_stack_fits(&ctx, SIZE_MAX, SIZE_MAX),
+            "native frame headroom");
     cv_leave(&ctx, cv_void());
     ctx.collect();
     require(ctx.heap.size() == 1 && outer[0].i == 99 && std::string(cv_chars(outer[3])) == "outer",
