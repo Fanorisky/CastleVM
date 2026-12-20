@@ -209,6 +209,31 @@ void heap() {
     ctx.stack.clear();
     ctx.collect();
     require(ctx.heap.empty(), "unreachable cycle");
+    require(ctx.spareCount == 2, "small objects were not recycled");
+    auto reused = cv_array(&ctx, 0, nullptr);
+    auto* data = static_cast<HeapObject*>(reused.obj);
+    require(data->cls == -1 && data->text.empty() && data->values.empty() && ctx.heap.size() == 1,
+            "old string contents survived recycling");
+    auto fresh = cv_string(&ctx, "fresh");
+    data = static_cast<HeapObject*>(fresh.obj);
+    require(data->values.empty() && data->text == "fresh" && ctx.spareCount == 0,
+            "reused array retained a child");
+    ctx.collect();
+    CvContext large;
+    cv_string(&large, std::string(1024, 'a').c_str());
+    auto array = cv_array(&large, 0, nullptr);
+    for (int i = 0; i < 100; ++i)
+        cv_push(array, cv_int(i));
+    large.collect();
+    require(!large.spareCount, "large backing stores were retained");
+    large.inNative = true;
+    for (int i = 0; i < 400; ++i)
+        cv_new(&large, 7, 0, nullptr);
+    large.inNative = false;
+    large.collect();
+    require(large.heap.empty() && large.spareCount == large.spareObjects.size(), "recycling limit");
+    auto empty = cv_array(&large, 0, nullptr);
+    require(static_cast<HeapObject*>(empty.obj)->cls == -1, "reused class metadata");
 }
 } // namespace
 int main(int argc, char** argv) {

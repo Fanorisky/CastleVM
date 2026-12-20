@@ -64,6 +64,10 @@ struct CvContext {
     std::array<std::unique_ptr<CvValue[]>, 129> registerCache{};
     std::vector<CvValue> scratch;
     std::vector<std::unique_ptr<rook::HeapObject>> heap;
+    // Reclaimed storage never participates in tracing or heapSize().
+    std::array<std::unique_ptr<rook::HeapObject>, 256> spareObjects{};
+    size_t spareCount = 0;
+    std::vector<rook::HeapObject*> markWork;
     std::map<int, rook::Stats> stats;
     std::unordered_map<std::string, rook::Binding> bindings;
     std::unique_ptr<rook::Platform> platform;
