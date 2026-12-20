@@ -75,6 +75,15 @@ struct CvContext {
     size_t threshold = 256, slots = 0;
     size_t stringBytes = 0;
     bool inNative = false;
+    void tick(rook::Loc at) {
+        auto& frame = stack.back();
+        frame.loc = at;
+        ++ticks;
+        if (options.limit && ticks > options.limit) [[unlikely]]
+            throw std::runtime_error("instruction limit exceeded");
+        if (options.profile) [[unlikely]]
+            ++stats[frame.fn].instructions;
+    }
     CvValue allocate(CvTag);
     void collect();
     std::string trace() const;
