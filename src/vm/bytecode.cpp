@@ -8,7 +8,7 @@
 namespace rook {
 namespace {
 // The wire format is little-endian, independent of host padding and pointer size.
-constexpr char magic[] = {'R', 'B', 'C', '\0', 1, 0, 0, 0};
+constexpr char magic[] = {'R', 'B', 'C', '\0', 2, 0, 0, 0};
 struct Writer {
     std::ostream& s;
     template <typename T> void number(T value) {
@@ -139,6 +139,12 @@ void save(const Program& p, std::ostream& out) {
         w.number(int32_t(cl.base));
         w.slots(cl.fields);
         w.indices(cl.methods);
+        w.number(uint8_t(cl.abstract));
+        w.count(cl.contracts.size());
+        for (auto& contract : cl.contracts) {
+            w.number(int32_t(contract.id));
+            w.indices(contract.slots);
+        }
     }
     w.functions(p.functions);
     w.functions(p.externals);
@@ -146,8 +152,16 @@ void save(const Program& p, std::ostream& out) {
 }
 Program load(std::istream& in) {
     Reader r{in};
-    for (auto b : magic)
-        if (in.get() != b) throw std::runtime_error("bad Castle bytecode header or version");
+    int version = 0;
+    for (size_t i = 0; i < sizeof magic; ++i) {
+        int b = in.get();
+        if (i == 4 && (b == 1 || b == 2)) {
+            version = b;
+            continue;
+        }
+        if (i == 4 || b != magic[i])
+            throw std::runtime_error("bad Castle bytecode header or version");
+    }
     Program p;
     p.entry = r.number();
     p.files.resize(r.count(sizeof(std::string), 1024));
@@ -162,6 +176,16 @@ Program load(std::istream& in) {
         cl.base = r.number();
         r.slots(cl.fields);
         r.indices(cl.methods);
+        if (version >= 2) {
+            auto flag = r.number<uint8_t>();
+            if (flag > 1) r.bad();
+            cl.abstract = flag != 0;
+            cl.contracts.resize(r.count(sizeof(Contract), 4096));
+            for (auto& contract : cl.contracts) {
+                contract.id = r.number();
+                r.indices(contract.slots);
+            }
+        }
     }
     r.functions(p.functions);
     r.functions(p.externals);
@@ -170,7 +194,7 @@ Program load(std::istream& in) {
     return p;
 }
 void disassemble(const Program& p, std::ostream& out) {
-    out << "Castle bytecode v1, entry f" << p.entry << "\n";
+    out << "Castle bytecode v2, entry f" << p.entry << "\n";
     for (size_t i = 0; i < p.functions.size(); ++i) {
         auto& f = p.functions[i];
         out << "\nf" << i << " " << f.name << "(";
@@ -204,6 +228,7 @@ void disassemble(const Program& p, std::ostream& out) {
                 break;
             case Op::Int:
             case Op::Bool:
+            case Op::Dispatch:
             case Op::Virtual:
             case Op::Get:
             case Op::Set:

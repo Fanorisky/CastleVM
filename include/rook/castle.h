@@ -65,6 +65,7 @@ typedef struct {
 typedef struct {
     const char* name;
     const int* methods;
+    const int* dispatch;
 } CvClass;
 typedef struct {
     const char* const* files;
@@ -80,6 +81,7 @@ CvValue cv_array(CvContext*, int, const CvValue*);
 CvValue cv_new(CvContext*, int, int, const CvValue*);
 CvValue cv_get(CvValue, int64_t);
 void cv_set(CvValue, int64_t, CvValue);
+int cv_dispatch(CvContext*, CvValue, int);
 int cv_method(CvContext*, CvValue, int);
 CvValue cv_length(CvValue);
 void cv_push(CvValue, CvValue);

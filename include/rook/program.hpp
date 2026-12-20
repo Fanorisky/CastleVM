@@ -24,11 +24,18 @@ struct Diagnostic : std::runtime_error {
 struct Slot {
     std::string type, name;
 };
+struct Contract {
+    int id;
+    std::vector<int> slots;
+    bool operator==(const Contract&) const = default;
+};
 struct Class {
     std::string name;
     int base = -1;
     std::vector<Slot> fields;
     std::vector<int> methods;
+    bool abstract = false;
+    std::vector<Contract> contracts{};
 };
 
 // Opcode order is part of the RBC v1 wire format.
@@ -39,7 +46,7 @@ struct Class {
     X(AddF) X(SubF) X(MulF) X(DivF) X(NegF) X(Concat) \
     X(Equal) X(LessI) X(LeI) X(LessF) X(LeF) X(Not) \
     X(Jump) X(Unless) X(Call) X(Virtual) X(Builtin) X(External) X(Return) \
-    X(New) X(Get) X(Set) X(Array) X(Load) X(Store) X(Length) X(Push) X(Pop) X(Remove) X(Clear)
+    X(New) X(Get) X(Set) X(Array) X(Load) X(Store) X(Length) X(Push) X(Pop) X(Remove) X(Clear) X(Dispatch)
 enum class Op {
 #define ROOK_ENUM(op) op,
     ROOK_OPS(ROOK_ENUM)
@@ -69,6 +76,7 @@ struct Program {
     std::vector<std::string> files, strings;
     std::vector<Class> classes;
     std::vector<Function> functions, externals;
+    std::vector<int> dispatchTable(const Class&) const;
     int classId(const std::string& name) const;
     bool assignable(const std::string& from, const std::string& to) const;
 };

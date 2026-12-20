@@ -10,13 +10,13 @@
 
 Direktori [src/compiler](../src/compiler), [src/vm](../src/vm), dan [src/runtime](../src/runtime) memisahkan frontend, VM, dan runtime bersama. [builtins.inc](../include/rook/builtins.inc) menjadi sumber urutan ID serta signature builtin.
 
-## Format RBC v1
+## Format RBC v2
 
-Header delapan byte adalah `52 42 43 00 01 00 00 00`. Angka multibyte menggunakan little-endian. Setelah header ada indeks entry, tabel nama file, string literal, kelas, fungsi, dan deklarasi eksternal. Tabel menyimpan panjang unsigned 32-bit sebelum isinya. String memakai panjang byte dan data tanpa terminator. Nama file source di metadata dapat berupa path absolut dari lingkungan build.
+Header delapan byte adalah `52 42 43 00 02 00 00 00`. Angka multibyte menggunakan little-endian. Setelah header ada indeks entry, tabel nama file, string literal, kelas, fungsi, dan deklarasi eksternal. Tabel menyimpan panjang unsigned 32-bit sebelum isinya. String memakai panjang byte dan data tanpa terminator. Nama file source di metadata dapat berupa path absolut dari lingkungan build.
 
 Setiap fungsi membawa nama, hasil, jumlah parameter, lokasi, register bertipe, serta instruksi. Parameter menempati register awal. Method menerima `this` di r0. Instruksi berisi opcode 8-bit, lokasi tiga integer 32-bit, operand a/b/c 32-bit, immediate 64-bit, dan daftar register argumen. Immediate menyimpan angka literal, bit double, indeks tabel, atau target lompatan absolut. Daftar opcode ada di [program.hpp](../include/rook/program.hpp) dan urutan serialisasi di [bytecode.cpp](../src/vm/bytecode.cpp). Pakai `rook disasm` untuk inspeksi.
 
-RBC v1 menggunakan urutan ID builtin yang sama antara compiler dan runtime. Gunakan versi yang sama untuk membangun dan menjalankan file. Loader membatasi ukuran tabel serta anggaran alokasi decoding. Verifikasi bukan jaminan isolasi. Gunakan source, bytecode, dan binding dari sumber tepercaya.
+RBC v2 menambahkan flag interface dan daftar kontrak per kelas, beserta pemetaan signature ke slot method konkret. Loader juga menerima file RBC v1 tanpa metadata kontrak. RBC menggunakan urutan ID builtin yang sama antara compiler dan runtime. Gunakan versi yang sama untuk membangun dan menjalankan file. Loader membatasi ukuran tabel serta anggaran alokasi decoding. Verifikasi bukan jaminan isolasi. Gunakan source, bytecode, dan binding dari sumber tepercaya.
 
 ## Objek dan memori
 
