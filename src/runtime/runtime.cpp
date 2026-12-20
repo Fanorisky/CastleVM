@@ -20,6 +20,11 @@ void bounds(const HeapObject& obj, int64_t i) {
                                  std::to_string(obj.values.size()));
 }
 CvValue stringValue(CvContext* ctx, std::string text) {
+    if (ctx->options.stringBudget) {
+        if (text.size() > ctx->options.stringBudget - ctx->stringBytes)
+            throw std::runtime_error("string allocation budget exceeded");
+        ctx->stringBytes += text.size();
+    }
     auto v = ctx->allocate(CV_STRING);
     object(v).text = std::move(text);
     return v;
