@@ -23,6 +23,26 @@ int Program::classId(const std::string& name) const {
         if (classes[i].name == name) return int(i);
     return -1;
 }
+int Program::recordCopy(const Function& f) const {
+    if (f.params != 1 || f.regs.empty() || f.code.size() < 3 || f.code.size() > 18 ||
+        f.regs[0].type != f.result)
+        return -1;
+    size_t n = f.code.size() - 2;
+    const auto& make = f.code[n];
+    if (make.op != Op::New || size_t(make.imm) >= classes.size() || make.args.size() != n ||
+        f.code.back().op != Op::Return || f.code.back().a != make.a ||
+        classes[make.imm].name != f.result)
+        return -1;
+    for (size_t j = 0; j < n; ++j) {
+        const auto& load = f.code[j];
+        if (load.op != Op::Get || load.b != 0 || load.a == 0 || load.imm != int64_t(j) ||
+            load.a != make.args[j])
+            return -1;
+        for (size_t k = 0; k < j; ++k)
+            if (make.args[k] == load.a) return -1;
+    }
+    return int(make.imm);
+}
 std::vector<int> Program::dispatchTable(const Class& cls) const {
     // Map interface method IDs to concrete functions, including overrides.
     std::vector<int> table;

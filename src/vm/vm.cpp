@@ -83,11 +83,14 @@ VM::VM(Program program, Options opts) : p(std::move(program)) {
 void VM::refreshMetadata() {
     files.clear();
     functions.clear();
+    copyClasses.clear();
     classes.clear();
     for (auto& s : p.files)
         files.push_back(s.c_str());
-    for (auto& f : p.functions)
+    for (auto& f : p.functions) {
         functions.push_back({f.name.c_str(), int(f.regs.size()), f.params});
+        copyClasses.push_back(p.recordCopy(f));
+    }
     dispatch.clear();
     for (auto& c : p.classes) {
         dispatch.push_back(p.dispatchTable(c));
@@ -329,9 +332,21 @@ CvValue VM::call(int id, const CvValue* args) {
                     target = cv_dispatch(&ctx, data[0], target);
                 else if (op == Op::Virtual)
                     target = cv_method(&ctx, data[0], target);
-                result = call(target, data);
-                // A presentation in a nested call can replace the program.
-                code = p.functions[id].code.data();
+                int cls = copyClasses[target];
+                if (cls >= 0 && !debugger && !ctx.options.profile && !ctx.options.limit &&
+                    ctx.canEnter(target) && data[0].tag == CV_OBJECT && data[0].obj &&
+                    static_cast<HeapObject*>(data[0].obj)->values.size() >=
+                        p.classes[cls].fields.size()) {
+                    // The caller still roots the source during allocation. The
+                    // copy is a distinct object, even when identity is observed.
+                    auto& fields = static_cast<HeapObject*>(data[0].obj)->values;
+                    result = cv_new(&ctx, cls, int(p.classes[cls].fields.size()), fields.data());
+                    ctx.ticks += p.functions[target].code.size();
+                } else {
+                    result = call(target, data);
+                    // A presentation in a nested call can replace the program.
+                    code = p.functions[id].code.data();
+                }
             } else if (op == Op::Builtin)
                 result = cv_builtin(&ctx, int(k), data);
             else if (op == Op::External) {

@@ -171,8 +171,7 @@ void CvContext::finish() {
 }
 CvValue* cv_enter(CvContext* ctx, int fn, const CvValue* args) {
     auto& f = ctx->module.functions[fn];
-    if (ctx->stack.size() >= 256 || ctx->slots + f.registers > 4194304)
-        throw std::runtime_error("stack overflow");
+    if (!ctx->canEnter(fn)) throw std::runtime_error("stack overflow");
     std::unique_ptr<CvValue[]> registers;
     if (size_t(f.registers) < ctx->registerCache.size())
         registers = std::move(ctx->registerCache[f.registers]);
