@@ -80,6 +80,13 @@ const char* cv_chars(CvValue);
 CvValue cv_array(CvContext*, int, const CvValue*);
 CvValue cv_new(CvContext*, int, int, const CvValue*);
 CvValue cv_extend(CvValue parent, int base, int derived, int count, const CvValue* fields);
+/* Shared failure path for managed and compiled array access. */
+#ifdef __cplusplus
+[[noreturn]]
+#elif defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
+_Noreturn
+#endif
+void cv_bounds_error(int64_t index, size_t length);
 CvValue cv_get(CvValue, int64_t);
 void cv_set(CvValue, int64_t, CvValue);
 int cv_dispatch(CvContext*, CvValue, int);

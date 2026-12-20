@@ -15,9 +15,7 @@ HeapObject& object(CvValue v) {
     return *static_cast<HeapObject*>(v.obj);
 }
 void bounds(const HeapObject& obj, int64_t i) {
-    if (i < 0 || uint64_t(i) >= obj.values.size())
-        throw std::runtime_error("index " + std::to_string(i) + " out of bounds for length " +
-                                 std::to_string(obj.values.size()));
+    if (uint64_t(i) >= obj.values.size()) cv_bounds_error(i, obj.values.size());
 }
 CvValue stringValue(CvContext* ctx, std::string text) {
     if (ctx->options.stringBudget) {
@@ -210,6 +208,10 @@ CvValue cv_extend(CvValue parent, int base, int derived, int count, const CvValu
     if (count) instance.values.insert(instance.values.end(), fields, fields + count);
     instance.cls = derived;
     return parent;
+}
+void cv_bounds_error(int64_t index, size_t length) {
+    throw std::runtime_error("index " + std::to_string(index) + " out of bounds for length " +
+                             std::to_string(length));
 }
 CvValue cv_get(CvValue obj, int64_t i) {
     auto& o = object(obj);

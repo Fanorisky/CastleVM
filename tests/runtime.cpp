@@ -122,6 +122,10 @@ void heap() {
     auto root = cv_array(&ctx, 0, nullptr);
     cv_push(root, root);
     cv_push(root, cv_string(&ctx, "reachable"));
+    reject([&] { cv_get(root, -1); }, "index -1 out of bounds for length 2");
+    reject([&] { cv_set(root, 2, root); }, "index 2 out of bounds for length 2");
+    reject([] { cv_bounds_error(INT64_MIN, 0); },
+           "index -9223372036854775808 out of bounds for length 0");
     Frame owner{};
     owner.regs = std::make_unique<CvValue[]>(1);
     owner.regs[0] = root;
