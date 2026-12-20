@@ -8,7 +8,7 @@
 namespace rook {
 namespace {
 // The wire format is little-endian, independent of host padding and pointer size.
-constexpr char magic[] = {'R', 'B', 'C', '\0', 2, 0, 0, 0};
+constexpr char magic[] = {'R', 'B', 'C', '\0', bytecodeVersion, 0, 0, 0};
 struct Writer {
     std::ostream& s;
     template <typename T> void number(T value) {
@@ -64,6 +64,7 @@ struct Writer {
 };
 struct Reader {
     std::istream& s;
+    int version = 0;
     size_t remaining = 128 * 1024 * 1024;
     [[noreturn]] void bad() { throw std::runtime_error("invalid or truncated Castle bytecode"); }
     template <typename T = int32_t> T number() {
@@ -111,6 +112,9 @@ struct Reader {
             f.code.resize(count(sizeof(Ins), 1000000));
             for (auto& ins : f.code) {
                 ins.op = Op(number<uint8_t>());
+                if ((version < 3 && ins.op >= Op::Extend) ||
+                    (version < 2 && ins.op >= Op::Dispatch))
+                    bad();
                 ins.loc = location();
                 ins.a = number();
                 ins.b = number();
@@ -152,11 +156,10 @@ void save(const Program& p, std::ostream& out) {
 }
 Program load(std::istream& in) {
     Reader r{in};
-    int version = 0;
     for (size_t i = 0; i < sizeof magic; ++i) {
         int b = in.get();
-        if (i == 4 && (b == 1 || b == 2)) {
-            version = b;
+        if (i == 4 && b >= 1 && b <= bytecodeVersion) {
+            r.version = b;
             continue;
         }
         if (i == 4 || b != magic[i])
@@ -176,7 +179,7 @@ Program load(std::istream& in) {
         cl.base = r.number();
         r.slots(cl.fields);
         r.indices(cl.methods);
-        if (version >= 2) {
+        if (r.version >= 2) {
             auto flag = r.number<uint8_t>();
             if (flag > 1) r.bad();
             cl.abstract = flag != 0;
@@ -194,7 +197,7 @@ Program load(std::istream& in) {
     return p;
 }
 void disassemble(const Program& p, std::ostream& out) {
-    out << "Castle bytecode v2, entry f" << p.entry << "\n";
+    out << "Castle bytecode v" << bytecodeVersion << ", entry f" << p.entry << "\n";
     for (size_t i = 0; i < p.functions.size(); ++i) {
         auto& f = p.functions[i];
         out << "\nf" << i << " " << f.name << "(";
@@ -224,6 +227,7 @@ void disassemble(const Program& p, std::ostream& out) {
                 out << " " << p.externals[ins.imm].name;
                 break;
             case Op::New:
+            case Op::Extend:
                 out << " " << p.classes[ins.imm].name;
                 break;
             case Op::Int:

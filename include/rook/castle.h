@@ -79,6 +79,7 @@ CvValue cv_string(CvContext*, const char*);
 const char* cv_chars(CvValue);
 CvValue cv_array(CvContext*, int, const CvValue*);
 CvValue cv_new(CvContext*, int, int, const CvValue*);
+CvValue cv_extend(CvValue parent, int base, int derived, int count, const CvValue* fields);
 CvValue cv_get(CvValue, int64_t);
 void cv_set(CvValue, int64_t, CvValue);
 int cv_dispatch(CvContext*, CvValue, int);
