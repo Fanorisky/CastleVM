@@ -179,14 +179,15 @@ void VM::reloadAtFrame() {
 }
 int VM::run() {
     try {
-        CvValue result = call(p.entry, nullptr);
+        bool observed = debugger || ctx.options.limit || ctx.options.profile;
+        CvValue result = observed ? call<true>(p.entry, nullptr) : call<false>(p.entry, nullptr);
         ctx.finish();
         return result.tag == CV_INT ? int(result.i) : 0;
     } catch (const std::exception& e) {
         throw std::runtime_error(std::string("runtime error: ") + e.what() + ctx.trace());
     }
 }
-CvValue VM::call(int id, const CvValue* args) {
+template <bool observed> CvValue VM::call(int id, const CvValue* args) {
     auto* r = cv_enter(&ctx, id, args);
     const Ins* code = p.functions[id].code.data();
     size_t pc = 0;
@@ -194,9 +195,18 @@ CvValue VM::call(int id, const CvValue* args) {
     std::vector<CvValue> overflow;
     while (true) {
         auto& ins = code[pc++];
-        auto l = ins.loc;
-        ctx.tick(l);
-        if (debugger) debugger->visit(p, ctx, l);
+        if constexpr (observed) {
+            ctx.tick(ins.loc);
+            if (debugger) debugger->visit(p, ctx, ins.loc);
+        } else {
+            // Keep exact instruction totals. Only publish a location when
+            // an instruction can throw, call the host or enter another frame.
+            ++ctx.ticks;
+            if (ins.op >= Op::Call || ins.op == Op::String || ins.op == Op::DivI ||
+                ins.op == Op::ModI || ins.op == Op::DivF || ins.op == Op::Concat ||
+                ins.op == Op::Equal)
+                ctx.stack.back().loc = ins.loc;
+        }
         int a = ins.a, b = ins.b, c = ins.c;
         auto k = ins.imm;
         // A nested call may reload and release the caller's old instructions.
@@ -333,8 +343,8 @@ CvValue VM::call(int id, const CvValue* args) {
                 else if (op == Op::Virtual)
                     target = cv_method(&ctx, data[0], target);
                 int cls = copyClasses[target];
-                if (cls >= 0 && !debugger && !ctx.options.profile && !ctx.options.limit &&
-                    ctx.canEnter(target) && data[0].tag == CV_OBJECT && data[0].obj &&
+                if (!observed && cls >= 0 && ctx.canEnter(target) && data[0].tag == CV_OBJECT &&
+                    data[0].obj &&
                     static_cast<HeapObject*>(data[0].obj)->values.size() >=
                         p.classes[cls].fields.size()) {
                     // The caller still roots the source during allocation. The
@@ -343,7 +353,7 @@ CvValue VM::call(int id, const CvValue* args) {
                     result = cv_new(&ctx, cls, int(p.classes[cls].fields.size()), fields.data());
                     ctx.ticks += p.functions[target].code.size();
                 } else {
-                    result = call(target, data);
+                    result = call<observed>(target, data);
                     // A presentation in a nested call can replace the program.
                     code = p.functions[id].code.data();
                 }
