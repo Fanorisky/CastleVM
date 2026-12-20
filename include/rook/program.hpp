@@ -80,6 +80,8 @@ struct Program {
     // The index tables must preserve references across append operations.
     std::deque<Class> classes;
     std::deque<Function> functions, externals;
+    // Disassembly reports the version read. Serialization always writes the current format.
+    int inputVersion = bytecodeVersion;
     std::vector<int> dispatchTable(const Class&) const;
     int classId(const std::string& name) const;
     bool assignable(const std::string& from, const std::string& to) const;

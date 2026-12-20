@@ -3,7 +3,11 @@
 #include <iostream>
 int main(int argc, char** argv) {
     using namespace rook;
-    if (argc < 2 || std::string(argv[1]) == "--help") {
+    if (argc == 2 && std::string(argv[1]) == "--version") {
+        std::cout << "CastleVM " << ROOK_VERSION << " / RBC " << bytecodeVersion << "\n";
+        return 0;
+    }
+    if (argc < 2 || std::string(argv[1]) == "--help" || std::string(argv[1]) == "-h") {
         std::cerr << "Usage: castlevm FILE.rbc [--debug] [--profile] [--limit N] [--headless] "
                      "[--frames N] [--assets DIR] [--input FILE] [--screenshot FILE.png]\n";
         return argc < 2 ? 1 : 0;
