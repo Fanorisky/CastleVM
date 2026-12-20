@@ -1,0 +1,363 @@
+#include "rook/runtime.hpp"
+#include <algorithm>
+#include <charconv>
+#include <cmath>
+#include <iomanip>
+#include <iostream>
+#include <limits>
+#include <sstream>
+
+using namespace rook;
+namespace {
+using namespace std::string_literals;
+HeapObject& object(CvValue v) {
+    if (v.tag < CV_STRING || !v.obj) throw std::runtime_error("expected heap object");
+    return *static_cast<HeapObject*>(v.obj);
+}
+void bounds(const HeapObject& obj, int64_t i) {
+    if (i < 0 || uint64_t(i) >= obj.values.size())
+        throw std::runtime_error("index " + std::to_string(i) + " out of bounds for length " +
+                                 std::to_string(obj.values.size()));
+}
+CvValue stringValue(CvContext* ctx, std::string text) {
+    auto v = ctx->allocate(CV_STRING);
+    object(v).text = std::move(text);
+    return v;
+}
+} // namespace
+namespace rook {
+CvTag tagFor(const std::string& type) {
+    if (type == "Void") return CV_VOID;
+    if (type == "Int") return CV_INT;
+    if (type == "Float") return CV_FLOAT;
+    if (type == "Bool") return CV_BOOL;
+    if (type == "String") return CV_STRING;
+    return arrayType(type) ? CV_ARRAY : CV_OBJECT;
+}
+std::string display(const CvContext& ctx, CvValue v) {
+    switch (v.tag) {
+    case CV_INT:
+        return std::to_string(v.i);
+    case CV_FLOAT: {
+        char buffer[128];
+        auto result = std::to_chars(buffer, buffer + sizeof buffer, v.f);
+        return std::string(buffer, result.ptr);
+    }
+    case CV_BOOL:
+        return v.i ? "true" : "false";
+    case CV_STRING:
+        return object(v).text;
+    case CV_ARRAY:
+        return "[length=" + std::to_string(object(v).values.size()) + "]";
+    case CV_OBJECT:
+        return "<"s + ctx.module.classes[object(v).cls].name + ">";
+    default:
+        return "<void>";
+    }
+}
+fs::path defaultAssets(const fs::path& binary) {
+    auto dir = fs::absolute(binary).parent_path();
+    if (dir.filename() == "out" && !fs::is_directory(dir / "assets"))
+        return dir.parent_path() / "assets";
+    return dir / "assets";
+}
+void parseOptions(Options& o, const std::vector<std::string>& args) {
+    for (size_t i = 0; i < args.size(); ++i) {
+        auto& flag = args[i];
+        auto arg = [&]() -> const std::string& {
+            if (++i >= args.size()) throw std::runtime_error("missing value for " + flag);
+            return args[i];
+        };
+        auto number = [&]() {
+            const auto& str = arg();
+            uint64_t n;
+            auto end = str.data() + str.size();
+            auto r = std::from_chars(str.data(), end, n);
+            if (r.ec != std::errc{} || r.ptr != end || !n)
+                throw std::runtime_error("expected positive integer for " + flag);
+            return n;
+        };
+        if (flag == "--headless")
+            o.headless = true;
+        else if (flag == "--profile")
+            o.profile = true;
+        else if (flag == "--limit")
+            o.limit = number();
+        else if (flag == "--frames")
+            o.frames = number();
+        else if (flag == "--screenshot")
+            o.screenshot = arg();
+        else if (flag == "--input")
+            o.input = arg();
+        else if (flag == "--assets")
+            o.assets = arg();
+        else
+            throw std::runtime_error("unknown option: " + flag);
+    }
+    if (o.headless && !o.frames) o.frames = 1;
+}
+} // namespace rook
+CvValue CvContext::allocate(CvTag tag) {
+    if (!inNative && heap.size() >= threshold) collect();
+    auto& ptr = heap.emplace_back(std::make_unique<HeapObject>());
+    CvValue v;
+    v.tag = tag;
+    v.obj = ptr.get();
+    return v;
+}
+void CvContext::collect() {
+    std::vector<HeapObject*> work;
+    auto mark = [&](CvValue v) {
+        if (v.tag < CV_STRING) return;
+        auto& o = object(v);
+        if (!o.marked) {
+            o.marked = true;
+            work.push_back(&o);
+        }
+    };
+    for (auto& frame : stack)
+        for (int i = 0; i < module.functions[frame.fn].registers; ++i)
+            mark(frame.regs[i]);
+    while (!work.empty()) {
+        auto* o = work.back();
+        work.pop_back();
+        for (auto v : o->values)
+            mark(v);
+    }
+    std::erase_if(heap, [](auto& ptr) { return !ptr->marked; });
+    for (auto& ptr : heap)
+        ptr->marked = false;
+    threshold = std::max(size_t(256), heap.size() * 2);
+}
+std::string CvContext::trace() const {
+    std::ostringstream out;
+    for (auto it = stack.rbegin(); it != stack.rend(); ++it) {
+        auto l = it->loc;
+        out << "\n  at " << module.functions[it->fn].name << " (" << module.files[l.file] << ":"
+            << l.line << ":" << l.column << ")";
+    }
+    return out.str();
+}
+void CvContext::finish() {
+    if (platform)
+        platform->finish();
+    else if (!options.screenshot.empty())
+        throw std::runtime_error("no window to capture");
+    if (!options.profile) return;
+    std::cerr << "Castle profile: " << ticks << " instructions\n";
+    std::cerr << "calls\tinstructions\tinclusive ms\tfunction\n";
+    for (auto& [id, s] : stats)
+        std::cerr << s.calls << "\t" << s.instructions << "\t" << s.seconds * 1000 << "\t"
+                  << module.functions[id].name << "\n";
+}
+CvValue* cv_enter(CvContext* ctx, int fn, const CvValue* args) {
+    auto& f = ctx->module.functions[fn];
+    if (ctx->stack.size() >= 256 || ctx->slots + f.registers > 4194304)
+        throw std::runtime_error("stack overflow");
+    Frame frame{fn, {}, std::make_unique<CvValue[]>(f.registers), {}};
+    if (f.params) std::copy_n(args, f.params, frame.regs.get());
+    if (ctx->options.profile) {
+        frame.entered = std::chrono::steady_clock::now();
+        ++ctx->stats[fn].calls;
+    }
+    ctx->slots += f.registers;
+    ctx->stack.push_back(std::move(frame));
+    return ctx->stack.back().regs.get();
+}
+void cv_tick(CvContext* ctx, int file, int line, int column) {
+    auto& frame = ctx->stack.back();
+    frame.loc = {file, line, column};
+    ++ctx->ticks;
+    if (ctx->options.limit && ctx->ticks > ctx->options.limit)
+        throw std::runtime_error("instruction limit exceeded");
+    if (ctx->options.profile) ++ctx->stats[frame.fn].instructions;
+}
+CvValue cv_leave(CvContext* ctx, CvValue value) {
+    auto& frame = ctx->stack.back();
+    if (ctx->options.profile)
+        ctx->stats[frame.fn].seconds +=
+            std::chrono::duration<double>(std::chrono::steady_clock::now() - frame.entered).count();
+    ctx->slots -= ctx->module.functions[frame.fn].registers;
+    ctx->stack.pop_back();
+    return value;
+}
+CvValue cv_string(CvContext* c, const char* s) {
+    return stringValue(c, s);
+}
+const char* cv_chars(CvValue v) {
+    return object(v).text.c_str();
+}
+CvValue cv_array(CvContext* c, int n, const CvValue* args) {
+    auto v = c->allocate(CV_ARRAY);
+    if (n) object(v).values.assign(args, args + n);
+    return v;
+}
+CvValue cv_new(CvContext* c, int cls, int n, const CvValue* args) {
+    auto v = cv_array(c, n, args);
+    v.tag = CV_OBJECT;
+    object(v).cls = cls;
+    return v;
+}
+CvValue cv_get(CvValue obj, int64_t i) {
+    auto& o = object(obj);
+    bounds(o, i);
+    return o.values[i];
+}
+void cv_set(CvValue obj, int64_t i, CvValue v) {
+    auto& o = object(obj);
+    bounds(o, i);
+    o.values[i] = v;
+}
+int cv_method(CvContext* c, CvValue v, int slot) {
+    return c->module.classes[object(v).cls].methods[slot];
+}
+CvValue cv_length(CvValue v) {
+    return cv_int(v.tag == CV_STRING ? object(v).text.size() : object(v).values.size());
+}
+void cv_push(CvValue v, CvValue item) {
+    object(v).values.push_back(item);
+}
+CvValue cv_pop(CvValue v) {
+    auto& a = object(v).values;
+    if (a.empty()) throw std::runtime_error("pop from empty array");
+    auto last = a.back();
+    a.pop_back();
+    return last;
+}
+void cv_remove(CvValue v, int64_t i) {
+    auto& o = object(v);
+    bounds(o, i);
+    o.values.erase(o.values.begin() + i);
+}
+void cv_clear(CvValue v) {
+    object(v).values.clear();
+}
+CvValue cv_concat(CvContext* c, CvValue a, CvValue b) {
+    return stringValue(c, object(a).text + object(b).text);
+}
+CvValue cv_equal(CvValue a, CvValue b) {
+    if (a.tag != b.tag) return cv_bool(0);
+    switch (a.tag) {
+    case CV_FLOAT:
+        return cv_bool(a.f == b.f);
+    case CV_STRING:
+        return cv_bool(object(a).text == object(b).text);
+    case CV_ARRAY:
+    case CV_OBJECT:
+        return cv_bool(a.obj == b.obj);
+    default:
+        return cv_bool(a.i == b.i);
+    }
+}
+CvValue cv_div(CvValue a, CvValue b) {
+    if (!b.i) throw std::runtime_error("division by zero");
+    if (a.i == INT64_MIN && b.i == -1) return a;
+    return cv_int(a.i / b.i);
+}
+CvValue cv_mod(CvValue a, CvValue b) {
+    if (!b.i) throw std::runtime_error("remainder by zero");
+    if (b.i == -1) return cv_int(0);
+    return cv_int(a.i % b.i);
+}
+CvValue cv_fdiv(CvValue a, CvValue b) {
+    if (!b.f) throw std::runtime_error("division by zero");
+    return cv_float(a.f / b.f);
+}
+CvValue cv_external(CvContext* c, const char* name, CvTag result, const CvValue* args, int count) {
+    auto it = c->bindings.find(name);
+    if (it == c->bindings.end()) throw std::runtime_error("unbound native function: "s + name);
+    auto binding = it->second;
+    c->inNative = true;
+    auto v = binding.callback(c, args, count, binding.data);
+    c->inNative = false;
+    if (v.tag != result) throw std::runtime_error("bad native return type: "s + name);
+    return v;
+}
+CvValue cv_builtin(CvContext* c, int op, const CvValue* a) {
+    switch (op) {
+    case CV_Print:
+        std::cout << display(*c, a[0]) << '\n';
+        break;
+    case CV_Str:
+        return stringValue(c, display(*c, a[0]));
+    case CV_ToInt:
+        if (!std::isfinite(a[0].f) || a[0].f < -0x1p63 || a[0].f >= 0x1p63)
+            throw std::runtime_error("Float outside Int range");
+        return cv_int(int64_t(a[0].f));
+    case CV_ToFloat:
+        return cv_float(double(a[0].i));
+    case CV_Assert:
+        if (!a[0].i) throw std::runtime_error("assertion failed: " + object(a[1]).text);
+        break;
+    case CV_Sqrt:
+        return cv_float(std::sqrt(a[0].f));
+    case CV_Sin:
+        return cv_float(std::sin(a[0].f));
+    case CV_Cos:
+        return cv_float(std::cos(a[0].f));
+    case CV_Atan2:
+        return cv_float(std::atan2(a[0].f, a[1].f));
+    case CV_Pow:
+        return cv_float(std::pow(a[0].f, a[1].f));
+    case CV_Floor:
+        return cv_float(std::floor(a[0].f));
+    case CV_Ceil:
+        return cv_float(std::ceil(a[0].f));
+    case CV_Abs:
+        return cv_float(std::abs(a[0].f));
+    case CV_Min:
+        return cv_float(std::min(a[0].f, a[1].f));
+    case CV_Max:
+        return cv_float(std::max(a[0].f, a[1].f));
+    case CV_Clamp:
+        if (!(a[1].f <= a[2].f)) throw std::runtime_error("invalid clamp range");
+        return cv_float(std::clamp(a[0].f, a[1].f, a[2].f));
+    case CV_Seed:
+        c->rng = uint64_t(a[0].i);
+        break;
+    case CV_Random:
+        c->rng = c->rng * 6364136223846793005ULL + 1442695040888963407ULL;
+        return cv_float(double(c->rng >> 11) * 0x1p-53);
+    case CV_Substring: {
+        auto& text = object(a[0]).text;
+        if (a[1].i < 0 || a[2].i < 0 || uint64_t(a[1].i) > text.size() ||
+            uint64_t(a[2].i) > text.size() - a[1].i)
+            throw std::runtime_error("substring out of bounds");
+        return stringValue(c, text.substr(a[1].i, a[2].i));
+    }
+    case CV_Collect:
+        c->collect();
+        break;
+    case CV_HeapSize:
+        return cv_int(c->heap.size());
+    default:
+        if (!c->platform) c->platform = makePlatform(c->options);
+        return c->platform->call(CvBuiltin(op), a);
+    }
+    return cv_void();
+}
+int cv_start(int argc, char** argv, const CvModule* m, CvCode main, CvSetup setup) {
+    CvContext ctx;
+    ctx.module = *m;
+    try {
+        std::error_code ec;
+        auto path = fs::read_symlink("/proc/self/exe", ec);
+        ctx.options.assets = defaultAssets(ec ? fs::path(argv[0]) : path);
+        parseOptions(ctx.options, {argv + 1, argv + argc});
+        setup(&ctx);
+        auto result = main(&ctx, nullptr);
+        ctx.finish();
+        return result.tag == CV_INT ? int(result.i) : 0;
+    } catch (const std::exception& ex) {
+        std::cerr << "runtime error: " << ex.what() << ctx.trace() << "\n";
+        return 1;
+    }
+}
+void cv_bind(CvContext* c, const char* name, CvNative callback, void* data) {
+    if (!callback) throw std::runtime_error("null native binding");
+    c->bindings[name] = {callback, data};
+}
+CvValue* cv_args(CvContext* c, int count) {
+    c->scratch.resize(count);
+    return c->scratch.data();
+}

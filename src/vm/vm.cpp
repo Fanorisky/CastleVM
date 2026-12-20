@@ -1,0 +1,325 @@
+#include "rook/vm.hpp"
+#include <algorithm>
+#include <bit>
+#include <iostream>
+#include <set>
+#include <sstream>
+
+namespace rook {
+struct VM::Debugger {
+    std::set<std::pair<int, int>> breaks;
+    bool step = true;
+    int depth = 0;
+    Loc last{-1, 0, 0};
+    size_t stack = 0;
+    void visit(const Program& p, const CvContext& ctx, Loc here) {
+        auto& frame = ctx.stack.back();
+        if (here.file == last.file && here.line == last.line && stack == ctx.stack.size()) return;
+        last = here;
+        stack = ctx.stack.size();
+        if ((!step || (depth && int(stack) > depth)) && !breaks.contains({here.file, here.line}))
+            return;
+        const auto& fn = p.functions[frame.fn];
+        std::cerr << p.files[here.file] << ":" << here.line << " in " << fn.name << "\n";
+        for (;;) {
+            std::cerr << "(castle) ";
+            std::string line;
+            if (!std::getline(std::cin, line)) {
+                step = false;
+                breaks.clear();
+                return;
+            }
+            std::istringstream in(line);
+            std::string cmd;
+            in >> cmd;
+            if (cmd == "c" || cmd == "continue") {
+                step = false;
+                return;
+            }
+            if (cmd == "s" || cmd == "step" || cmd == "n" || cmd == "next") {
+                step = true;
+                depth = cmd[0] == 'n' ? int(stack) : 0;
+                return;
+            }
+            if (cmd == "q" || cmd == "quit") throw std::runtime_error("debugger quit");
+            if (cmd == "bt") {
+                std::cerr << ctx.trace() << "\n";
+                continue;
+            }
+            if (cmd == "p" || cmd == "print" || cmd == "locals") {
+                std::string name;
+                in >> name;
+                for (size_t i = 0; i < fn.regs.size(); ++i)
+                    if (!fn.regs[i].name.empty() && (name.empty() || fn.regs[i].name == name) &&
+                        frame.regs[i].tag != CV_VOID)
+                        std::cerr << fn.regs[i].name << " = " << display(ctx, frame.regs[i])
+                                  << "\n";
+                continue;
+            }
+            if (cmd == "b" || cmd == "break") {
+                int target;
+                if (in >> target && target > 0) {
+                    breaks.emplace(here.file, target);
+                    std::cerr << "breakpoint at " << target << "\n";
+                } else
+                    std::cerr << "usage: break LINE\n";
+                continue;
+            }
+            if (cmd == "clear") {
+                breaks.clear();
+                continue;
+            }
+            std::cerr << "step, next, break LINE, clear, continue, print NAME, locals, bt, quit\n";
+        }
+    }
+};
+VM::VM(Program program, Options opts) : p(std::move(program)) {
+    verify(p);
+    if (opts.headless && !opts.frames) opts.frames = 1;
+    ctx.options = std::move(opts);
+    if (ctx.options.debug) debugger = std::make_unique<Debugger>();
+    refreshMetadata();
+}
+void VM::refreshMetadata() {
+    files.clear();
+    functions.clear();
+    classes.clear();
+    for (auto& s : p.files)
+        files.push_back(s.c_str());
+    for (auto& f : p.functions)
+        functions.push_back({f.name.c_str(), int(f.regs.size()), f.params});
+    for (auto& c : p.classes)
+        classes.push_back({c.name.c_str(), c.methods.data()});
+    ctx.module = {files.data(), functions.data(), classes.data()};
+}
+VM::~VM() = default;
+void VM::bind(const std::string& name, CvNative callback, void* data) {
+    cv_bind(&ctx, name.c_str(), callback, data);
+}
+void VM::watch(std::function<std::optional<Program>()> callback) {
+    reload = std::move(callback);
+}
+namespace {
+bool sameSlot(const Slot& a, const Slot& b) {
+    return a.name == b.name && a.type == b.type;
+}
+bool compatible(const Program& a, const Program& b, const std::vector<Frame>& stack) {
+    if (a.classes.size() != b.classes.size() || a.functions.size() != b.functions.size() ||
+        a.externals.size() != b.externals.size() || a.files != b.files || a.entry != b.entry)
+        return false;
+    for (size_t i = 0; i < a.classes.size(); ++i) {
+        auto& x = a.classes[i];
+        auto& y = b.classes[i];
+        if (x.name != y.name || x.base != y.base || x.methods != y.methods ||
+            !std::equal(x.fields.begin(), x.fields.end(), y.fields.begin(), y.fields.end(),
+                        sameSlot))
+            return false;
+    }
+    auto signature = [](const Function& x, const Function& y) {
+        return x.name == y.name && x.result == y.result && x.params == y.params &&
+               std::equal(x.regs.begin(), x.regs.begin() + x.params, y.regs.begin(), sameSlot);
+    };
+    if (!std::equal(a.functions.begin(), a.functions.end(), b.functions.begin(), signature) ||
+        !std::equal(a.externals.begin(), a.externals.end(), b.externals.begin(), signature))
+        return false;
+    for (auto& frame : stack) {
+        auto& x = a.functions[frame.fn];
+        auto& y = b.functions[frame.fn];
+        if (x.code.size() != y.code.size() ||
+            !std::equal(x.regs.begin(), x.regs.end(), y.regs.begin(), y.regs.end(), sameSlot))
+            return false;
+        for (size_t j = 0; j < x.code.size(); ++j) {
+            auto& before = x.code[j];
+            auto& after = y.code[j];
+            if (before.op != after.op || before.a != after.a || before.b != after.b ||
+                before.c != after.c || before.args != after.args)
+                return false;
+            if (before.op == Op::String) {
+                if (a.strings[before.imm] != b.strings[after.imm]) return false;
+            } else if (before.imm != after.imm)
+                return false;
+        }
+    }
+    return true;
+}
+} // namespace
+void VM::reloadAtFrame() {
+    try {
+        auto candidate = reload();
+        if (!candidate) return;
+        verify(*candidate);
+        if (!compatible(p, *candidate, ctx.stack))
+            throw std::runtime_error(
+                "active frame or declaration layout changed, restart required");
+        p = std::move(*candidate);
+        refreshMetadata();
+        std::cerr << "[rook] reloaded at frame boundary\n";
+    } catch (const std::exception& e) {
+        std::cerr << "[rook] keeping current code: " << e.what() << "\n";
+    }
+}
+int VM::run() {
+    try {
+        CvValue result = call(p.entry, nullptr);
+        ctx.finish();
+        return result.tag == CV_INT ? int(result.i) : 0;
+    } catch (const std::exception& e) {
+        throw std::runtime_error(std::string("runtime error: ") + e.what() + ctx.trace());
+    }
+}
+CvValue VM::call(int id, const CvValue* args) {
+    auto* r = cv_enter(&ctx, id, args);
+    size_t pc = 0;
+    std::vector<CvValue> scratch;
+    while (true) {
+        auto& ins = p.functions[id].code[pc++];
+        auto l = ins.loc;
+        cv_tick(&ctx, l.file, l.line, l.column);
+        if (debugger) debugger->visit(p, ctx, l);
+        int a = ins.a, b = ins.b, c = ins.c;
+        auto k = ins.imm;
+        // A nested call may reload and release the caller's old instructions.
+        const auto op = ins.op;
+        switch (op) {
+        case Op::Int:
+            r[a] = cv_int(k);
+            break;
+        case Op::Float:
+            r[a] = cv_float(std::bit_cast<double>(k));
+            break;
+        case Op::Bool:
+            r[a] = cv_bool(int(k));
+            break;
+        case Op::String:
+            r[a] = cv_string(&ctx, p.strings[k].c_str());
+            break;
+        case Op::Move:
+            r[a] = r[b];
+            break;
+        case Op::Widen:
+            r[a] = cv_float(double(r[b].i));
+            break;
+        case Op::AddI:
+            r[a] = cv_add(r[b], r[c]);
+            break;
+        case Op::SubI:
+            r[a] = cv_sub(r[b], r[c]);
+            break;
+        case Op::MulI:
+            r[a] = cv_mul(r[b], r[c]);
+            break;
+        case Op::DivI:
+            r[a] = cv_div(r[b], r[c]);
+            break;
+        case Op::ModI:
+            r[a] = cv_mod(r[b], r[c]);
+            break;
+        case Op::NegI:
+            r[a] = cv_sub(cv_int(0), r[b]);
+            break;
+        case Op::AddF:
+            r[a] = cv_float(r[b].f + r[c].f);
+            break;
+        case Op::SubF:
+            r[a] = cv_float(r[b].f - r[c].f);
+            break;
+        case Op::MulF:
+            r[a] = cv_float(r[b].f * r[c].f);
+            break;
+        case Op::DivF:
+            r[a] = cv_fdiv(r[b], r[c]);
+            break;
+        case Op::NegF:
+            r[a] = cv_float(-r[b].f);
+            break;
+        case Op::Concat:
+            r[a] = cv_concat(&ctx, r[b], r[c]);
+            break;
+        case Op::Equal:
+            r[a] = cv_equal(r[b], r[c]);
+            break;
+        case Op::LessI:
+            r[a] = cv_bool(r[b].i < r[c].i);
+            break;
+        case Op::LeI:
+            r[a] = cv_bool(r[b].i <= r[c].i);
+            break;
+        case Op::LessF:
+            r[a] = cv_bool(r[b].f < r[c].f);
+            break;
+        case Op::LeF:
+            r[a] = cv_bool(r[b].f <= r[c].f);
+            break;
+        case Op::Not:
+            r[a] = cv_bool(!r[b].i);
+            break;
+        case Op::Jump:
+            pc = k;
+            break;
+        case Op::Unless:
+            if (!r[a].i) pc = k;
+            break;
+        case Op::Return:
+            return cv_leave(&ctx, a < 0 ? cv_void() : r[a]);
+        case Op::Get:
+            r[a] = cv_get(r[b], k);
+            break;
+        case Op::Set:
+            cv_set(r[a], k, r[b]);
+            break;
+        case Op::Load:
+            r[a] = cv_get(r[b], r[c].i);
+            break;
+        case Op::Store:
+            cv_set(r[a], r[b].i, r[c]);
+            break;
+        case Op::Length:
+            r[a] = cv_length(r[b]);
+            break;
+        case Op::Push:
+            cv_push(r[a], r[b]);
+            break;
+        case Op::Pop:
+            r[a] = cv_pop(r[b]);
+            break;
+        case Op::Remove:
+            cv_remove(r[a], r[b].i);
+            break;
+        case Op::Clear:
+            cv_clear(r[a]);
+            break;
+        case Op::Call:
+        case Op::Virtual:
+        case Op::Builtin:
+        case Op::External:
+        case Op::New:
+        case Op::Array: {
+            scratch.clear();
+            for (int arg : ins.args)
+                scratch.push_back(r[arg]);
+            auto* data = scratch.data();
+            int n = int(scratch.size());
+            CvValue result;
+            if (op == Op::Call)
+                result = call(int(k), data);
+            else if (op == Op::Virtual)
+                result = call(cv_method(&ctx, data[0], int(k)), data);
+            else if (op == Op::Builtin)
+                result = cv_builtin(&ctx, int(k), data);
+            else if (op == Op::External) {
+                const auto& fn = p.externals[k];
+                result = cv_external(&ctx, fn.name.c_str(), tagFor(fn.result), data, n);
+            } else if (op == Op::New)
+                result = cv_new(&ctx, int(k), n, data);
+            else
+                result = cv_array(&ctx, n, data);
+            if (a >= 0) r[a] = result;
+            if (reload && op == Op::Builtin && k == CV_Present) reloadAtFrame();
+            break;
+        }
+        default:
+            throw std::runtime_error("invalid opcode");
+        }
+    }
+}
+} // namespace rook
