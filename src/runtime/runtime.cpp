@@ -84,6 +84,10 @@ void parseOptions(Options& o, const std::vector<std::string>& args) {
             o.headless = true;
         else if (flag == "--profile")
             o.profile = true;
+        else if (flag == "--renderer")
+            o.renderer = arg();
+        else if (flag == "--render-stats")
+            o.renderStats = true;
         else if (flag == "--limit")
             o.limit = number();
         else if (flag == "--frames")
@@ -335,11 +339,19 @@ CvValue cv_fdiv32(CvValue a, CvValue b) {
 }
 CvValue cv_external(CvContext* c, const char* name, CvTag result, const CvValue* args, int count) {
     auto it = c->bindings.find(name);
+    if (it == c->bindings.end() && c->platform) {
+        if (auto callback = c->platform->resolve(name))
+            it = c->bindings.emplace(name, Binding{callback, nullptr}).first;
+    }
     if (it == c->bindings.end()) throw std::runtime_error("unbound native function: "s + name);
     auto binding = it->second;
+    struct Restore {
+        CvContext* ctx;
+        bool previous;
+        ~Restore() { ctx->inNative = previous; }
+    } restore{c, c->inNative};
     c->inNative = true;
     auto v = binding.callback(c, args, count, binding.data);
-    c->inNative = false;
     if (v.tag != result) throw std::runtime_error("bad native return type: "s + name);
     return v;
 }

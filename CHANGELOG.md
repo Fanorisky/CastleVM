@@ -6,6 +6,7 @@
 - Reuse small register blocks and reclaimed object storage within each VM.
 - Specialize instruction dispatch and verified copy operations while keeping profiling, debugging and instruction budgets precise.
 - Support native frame buffers and stack headroom checks for compiled Rook code.
+- Allow platform providers to resolve named extensions and receive renderer settings from the command line.
 
 ## 1.0.0
 

@@ -71,4 +71,8 @@ For C++, call `rook::load` on a binary stream, construct [rook::VM](../include/r
 
 A host can set `rook::Options::platformFactory` to a function that returns a new `std::unique_ptr<rook::Platform>`. The first platform call creates the instance. Successful completion invokes `finish()`. The VM releases its platform when the context is destroyed.
 
+After initialization, `Platform::resolve(name)` can provide a `CvNative` for an external declaration. Return `nullptr` for unknown names. The VM caches successful lookups per context. Explicit host bindings take precedence. The callback receives a null user pointer and can access its platform through `ctx->platform`. Validate counts and tags on every call. Native builds link the corresponding `rook_` symbols directly.
+
+The runtime passes `--renderer NAME` and `--render-stats` through to the provider in `Options::renderer` and `Options::renderStats`. The provider selects the backend and defines the diagnostics.
+
 A parent CMake project can supply the default factory for both the interpreter and native runtime by defining `CASTLEVM_PLATFORM_TARGET` and `CASTLEVM_PLATFORM_PACKAGE` before adding this project. The target must implement `rook::makePlatform` from [runtime.hpp](../include/rook/runtime.hpp) and export a matching installed package. [Castrel Engine](https://github.com/Fanorisky/CastrelEngine) provides the SDL2 and PNG implementation.

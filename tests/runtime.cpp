@@ -134,6 +134,15 @@ void host() {
 }
 struct Mock : Platform {
     int count = 0;
+    int resolutions = 0;
+    CvNative resolve(std::string_view name) override {
+        if (name != "readFrame") return nullptr;
+        ++resolutions;
+        return [](CvContext* ctx, const CvValue*, int n, void*) {
+            if (n != 0) throw std::runtime_error("unexpected frame arguments");
+            return ctx->platform->call(CV_Frame, nullptr);
+        };
+    }
     CvValue call(CvBuiltin op, const CvValue*) override {
         if (op == CV_Present) {
             ++count;
@@ -155,6 +164,24 @@ void platform() {
         return std::make_unique<Mock>();
     };
     require(VM(p, opts).run() == 1 && VM(p, opts).run() == 1, "per-VM platform ownership");
+    parseOptions(opts, {"--renderer", "custom", "--render-stats"});
+    require(opts.renderer == "custom" && opts.renderStats, "platform rendering options");
+    reject([&] { parseOptions(opts, {"--renderer"}); }, "missing value");
+    p.externals.push_back({"readFrame", "Int", 0, {}, {}, {}});
+    p.functions[0].code[1] = {Op::External, {}, 0, -1, -1, 0, {}};
+    p.functions[0].code.insert(p.functions[0].code.begin() + 1, p.functions[0].code[1]);
+    VM linked(p, opts);
+    require(linked.run() == 1 && static_cast<Mock&>(*linked.context().platform).resolutions == 1,
+            "cached platform binding");
+    VM overridden(p, opts);
+    overridden.bind("readFrame", [](CvContext*, const CvValue*, int, void*) { return cv_int(17); });
+    require(overridden.run() == 17, "explicit binding precedence");
+    CvContext context;
+    context.platform = opts.platformFactory(opts);
+    reject([&] { cv_external(&context, "missing", CV_INT, nullptr, 0); }, "unbound native");
+    reject([&] { cv_external(&context, "readFrame", CV_FLOAT, nullptr, 0); }, "bad native return");
+    reject([&] { cv_external(&context, "readFrame", CV_INT, nullptr, 1); }, "frame arguments");
+    require(!context.inNative, "native scope restored after an exception");
     opts.platformFactory = [](const Options&) -> std::unique_ptr<Platform> { return nullptr; };
     reject([&] { VM(p, opts).run(); }, "platform factory returned null");
 }
