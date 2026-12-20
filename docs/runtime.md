@@ -22,6 +22,8 @@ RBC v2 menambahkan flag interface dan daftar kontrak per kelas, beserta pemetaan
 
 Nilai runtime menggunakan `CvValue` dengan tag untuk Void, Int, Float, Bool, String, array atau objek. Semua register di frame aktif menjadi root GC. Collector mark-and-sweep menelusuri isi array dan field kelas dengan worklist, sehingga dapat membersihkan siklus. Nilai sementara dapat bertahan sampai register ditimpa atau fungsi selesai. Koleksi sinkron dipicu oleh jumlah objek heap atau pemanggilan `collect()`. Ukuran buffer gambar dan klip audio tidak termasuk `heapSize()`. Cache platform dilepas saat runtime berakhir.
 
+Closure disimpan sebagai objek yang mengimplementasikan interface sesuai signature. Variabel yang dapat diubah bersama memakai sel di heap. Coroutine menyimpan posisi eksekusi dan variabel lokal dalam objek frame bertipe. Ketika ada coroutine yang sedang berhenti pada `yield`, hot reload menolak perubahan instruksi pada method `resume` miliknya. Perubahan layout capture juga memerlukan restart.
+
 Kedalaman stack dibatasi 256 frame dan total 4.194.304 slot. Error runtime menyertakan stack trace untuk kedua target. Backend native memerlukan dukungan unwinding C agar exception dari runtime dapat diteruskan ke entry point.
 
 ## Embedding dari C
