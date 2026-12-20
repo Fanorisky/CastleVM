@@ -1,84 +1,61 @@
-# CastleVM dan API host
+# CastleVM runtime reference
 
-## Dari source sampai executable
+[Overview](../README.md) · [Bahasa Indonesia](id/runtime.md)
 
-1. Lexer membentuk token dengan lokasi file, baris, dan kolom. Parser recursive descent membangun AST dan menerapkan prioritas operator.
-2. Compiler memuat seluruh modul yang dijangkau, mengumpulkan signature, lalu menyusun layout field dan tabel method virtual. Override mempertahankan indeks method induknya.
-3. Compiler memeriksa tipe saat menurunkan ekspresi ke instruksi register. Setiap register memiliki tipe statis. Konversi integer ke float menggunakan instruksi tersendiri.
-4. Verifier memeriksa signature, tipe operand, register tujuan, indeks tabel, target cabang, dan inisialisasi register pada semua jalur yang dapat dicapai.
-5. CastleVM menjalankan instruksi tersebut secara langsung. Backend C menghasilkan fungsi C per fungsi Rook, operasi aritmetika, label, percabangan, dan pemanggilan melalui tabel method. Executable native tidak memuat interpreter bytecode.
+A `rook::Program` contains typed registers, bytecode, and the metadata needed for execution. The [C++ example](../examples/assemble.cpp) builds one directly. The [Rook compiler](https://github.com/Fanorisky/RookLang) lowers source code into the same representation and can also translate it to C11.
 
-Direktori [src/compiler](../src/compiler), [src/vm](../src/vm), dan [src/runtime](../src/runtime) memisahkan frontend, VM, dan runtime bersama. [builtins.inc](../include/rook/builtins.inc) menjadi sumber urutan ID serta signature builtin.
+## Bytecode compatibility
 
-## Format RBC v3
+| Format | Reader | Writer | Change |
+| --- | --- | --- | --- |
+| RBC 1 | Yes | No | Original register instructions and virtual methods |
+| RBC 2 | Yes | No | Interface metadata, contract tables, and `Dispatch` |
+| RBC 3 | Yes | Yes | `Extend` preserves object identity during derived construction |
 
-Header delapan byte adalah `52 42 43 00 03 00 00 00`. Angka multibyte menggunakan little-endian. Setelah header ada indeks entry, tabel nama file, string literal, kelas, fungsi, dan deklarasi eksternal. Tabel menyimpan panjang unsigned 32-bit sebelum isinya. String memakai panjang byte dan data tanpa terminator. Nama file source di metadata dapat berupa path absolut dari lingkungan build.
+`rook::load` verifies the input and records the file version in `Program::inputVersion`. The disassembler shows that version. Saving a loaded program writes the latest format and keeps its instructions. Recompile the original Rook source to change the behavior of constructors compiled before RBC 3.
 
-Setiap fungsi membawa nama, hasil, jumlah parameter, lokasi, register bertipe, serta instruksi. Parameter menempati register awal. Method menerima `this` di r0. Instruksi berisi opcode 8-bit, lokasi tiga integer 32-bit, operand a/b/c 32-bit, immediate 64-bit, dan daftar register argumen. Immediate menyimpan angka literal, bit double, indeks tabel, atau target lompatan absolut. Daftar opcode ada di [program.hpp](../include/rook/program.hpp) dan urutan serialisasi di [bytecode.cpp](../src/vm/bytecode.cpp). Gunakan `rook disasm berkas.rbc` untuk melihat versi file dan instruksinya. Perintah `castlevm --version` menampilkan versi runtime serta versi RBC tertinggi yang didukungnya. Menyimpan ulang bytecode dengan `rook build lama.rbc -o baru.rbc` memakai format terbaru tanpa mengompilasi ulang logika program.
+## File layout
 
-RBC v3 menambahkan instruksi `Extend` untuk mempertahankan identitas objek saat menjalankan constructor turunan. Register b memuat objek induk, immediate menunjuk kelas turunan, dan argumen berisi nilai awal field baru. Setelah memeriksa kelas objek, runtime menambahkan field dan memperbarui kelas pada objek yang sama. Register a menerima referensi tersebut dengan tipe turunan.
+The [codec](../src/vm/bytecode.cpp) writes little-endian integers. Table lengths and string byte lengths are unsigned 32-bit integers. Strings contain no trailing terminator or embedded NUL. The header for RBC 3 is `52 42 43 00 03 00 00 00`.
 
-Loader tetap menerima RBC v2 yang mendukung interface dan tabel kontrak, serta RBC v1 tanpa metadata kontrak. RBC menggunakan urutan ID builtin yang sama antara compiler dan runtime. Gunakan versi yang sama untuk membangun dan menjalankan file. Loader membatasi ukuran tabel serta anggaran alokasi decoding. Verifikasi bukan jaminan isolasi. Gunakan source, bytecode, dan binding dari sumber tepercaya.
+| Section | Contents, in order |
+| --- | --- |
+| Entry | Signed 32-bit function index |
+| Files | Source paths used by diagnostics, which may include absolute build paths |
+| Strings | Literal text |
+| Classes | Name, base index, field slots, method indices, and, from RBC 2, interface flag and contracts |
+| Functions | Name, result type, parameter count, source location, register slots, and code |
+| Externals | Function signatures without instruction bodies |
 
-## Objek dan memori
+A slot stores a type and name. Arguments occupy the first registers. Instance methods receive `this` in register zero. A source location contains three 32-bit integers for the file index, line, and column. Each instruction has an 8-bit opcode, location, three 32-bit operands, a 64-bit immediate, and a list of argument registers.
 
-Nilai runtime menggunakan `CvValue` dengan tag untuk Void, Int, Float, Bool, String, array atau objek. Semua register di frame aktif menjadi root GC. Collector mark-and-sweep menelusuri isi array dan field kelas dengan worklist, sehingga dapat membersihkan siklus. Nilai sementara dapat bertahan sampai register ditimpa atau fungsi selesai. Koleksi sinkron dipicu oleh jumlah objek heap atau pemanggilan `collect()`. Ukuran buffer gambar dan klip audio tidak termasuk `heapSize()`. Cache platform dilepas saat runtime berakhir.
+The ordinal positions in [program.hpp](../include/rook/program.hpp) and [builtins.inc](../include/rook/builtins.inc) are part of the format. Keep existing IDs stable when adding operations. An `Extend` instruction reads a base instance, appends the fields introduced by its subclass, and returns the same object with the new class ID. A mismatched runtime class stops execution.
 
-Closure disimpan sebagai objek yang mengimplementasikan interface sesuai signature. Variabel yang dapat diubah bersama memakai sel di heap. Coroutine menyimpan posisi eksekusi dan variabel lokal dalam objek frame bertipe. Ketika ada coroutine yang sedang berhenti pada `yield`, hot reload menolak perubahan instruksi pada method `resume` miliknya. Perubahan layout capture juga memerlukan restart.
+## Verification and resource limits
 
-Kedalaman stack dibatasi 256 frame dan total 4.194.304 slot. Error runtime menyertakan stack trace untuk kedua target. Backend native memerlukan dukungan unwinding C agar exception dari runtime dapat diteruskan ke entry point.
+The [verifier](../src/vm/verify.cpp) checks function signatures, class layouts, method tables, register types, branch targets, and definite initialization across reachable control flow. The decoder limits individual tables and accounts for up to 128 MiB of decoded data. These checks do not bound all runtime allocations or the cost of native code. Only run programs and host bindings you trust.
 
-## Embedding dari C
+A VM permits 256 active frames and 4,194,304 live register slots across the stack. `--limit N` counts VM instructions. It cannot interrupt a long-running host callback. `--profile` reports inclusive time, which includes nested calls and frame waits.
 
-[Contoh host](../examples/embedding/main.c) mendaftarkan fungsi `award`, menjalankan [level.rook](../examples/embedding/level.rook) sebagai bytecode, lalu mencetak `Host score: 100`. Dari root repo setelah build, jalankan perintah berikut.
+## Memory and ownership
 
-```sh
-cmake --install build --prefix "$PWD/build/sdk"
-cmake -S examples/embedding -B build/host -G Ninja -DCMAKE_PREFIX_PATH="$PWD/build/sdk"
-cmake --build build/host
-build/sdk/bin/rook build examples/embedding/level.rook -o build/level.rbc
-build/host/host build/level.rbc
-```
+Each VM owns its stack, heap, registered callbacks, and optional platform. The synchronous mark-and-sweep collector starts from all registers in active frames and follows array elements and object fields. Temporary values can stay reachable until a register is overwritten or its function returns. Cycles with no remaining roots are reclaimed.
 
-Header publik [embed.h](../include/rook/embed.h) menyediakan `cv_run_file` dan `cv_run_bytes`. Setiap pemanggilan membuat VM baru dan mengembalikan nol bila eksekusi berhasil. Nilai dari `main` diterima melalui parameter `result`. Buffer `error` diisi bila ada kegagalan. Inisialisasikan `CvHost` dengan nol, lalu isi tabel `CvBinding`, jumlah binding, opsi frame atau instruksi, dan lokasi aset sesuai kebutuhan. VM memerlukan linker C++ walaupun kode host ditulis dalam C11.
+A closure holds its captured bindings in an object. Mutable captures use shared heap cells. A suspended coroutine keeps the registers needed to resume. During a frame-boundary reload, the VM rejects changes to active functions, suspended continuations, or incompatible layouts.
 
-Callback mengikuti tipe `CvNative` pada [castle.h](../include/rook/castle.h). Periksa jumlah argumen dan tag sebelum membaca union. Kembalikan tipe sesuai deklarasi `extern fn`. Gunakan `cv_string(ctx, data)` untuk membuat string Rook dan `cv_chars(value)` untuk meminjam isi string saat callback berlangsung. Hindari menyimpan pointer ke heap Rook setelah callback selesai. Untuk referensi objek, host bertanggung jawab atas tipe kelas serta elemen array yang benar. Runtime hanya mengecek tag hasil callback. Jangan membuat pointer objek atau memanggil helper internal dengan indeks buatan.
+## C and C++ hosts
 
-## Embedding dari C++20
+Start with [host.c](../examples/host.c) and the [C API](../include/rook/embed.h). Both `cv_run_file` and `cv_run_bytes` create a VM for one invocation. The API returns zero on success. Read the program's exit status from `result` and diagnostics from the error buffer.
 
-Paket CMake mengekspor `Rook::castle`, `Rook::castle_runtime`, dan `Rook::rook_compiler`. Hubungkan `Rook::rook_compiler` untuk kompilasi source dari host.
+1. Zero-initialize `CvHost`. Set the instruction budget and any required asset path.
+2. Populate a `CvBinding` for each external function. Keep callback state and the binding array alive for the entire invocation.
+3. Check argument counts and tags before reading a `CvValue`. Return the tag specified by the Rook declaration. The host is responsible for the class and element types of composite results.
+4. Use `cv_string` to allocate a result string. Copy text returned by `cv_chars` before retaining it in host memory.
 
-```cpp
-#include <rook/vm.hpp>
+For C++, call `rook::load` on a binary stream, construct [rook::VM](../include/rook/vm.hpp), register callbacks with `bind`, and call `run`. Catch `std::exception` for load or execution errors. See [runtime tests](../tests/runtime.cpp) for an in-memory host and a custom platform.
 
-int main() {
-    rook::CompileOptions options;
-    options.roots = {"lib"};
-    auto program = rook::compile("examples/hello.rook", options);
-    rook::VM vm(std::move(program));
-    return vm.run();
-}
-```
+## Platform providers
 
-API `rook::compile` menerima path source dan opsi resolusi modul. Parsing manifest merupakan tanggung jawab CLI. Untuk bytecode, buka stream biner lalu panggil `rook::load`. Gunakan `vm.bind(name, callback, user)` sebelum eksekusi bila ada fungsi eksternal. Tangkap `std::exception` untuk melaporkan error.
+A host can set `rook::Options::platformFactory` to a function that returns a new `std::unique_ptr<rook::Platform>`. The first platform call creates the instance. Successful completion invokes `finish()`. The VM releases its platform when the context is destroyed.
 
-## Binding native saat AOT
-
-Untuk deklarasi `extern fn twice(n: Int) -> Int`, sediakan simbol C `rook_twice` dalam file objek.
-
-```c
-#include <rook/castle.h>
-CvValue rook_twice(CvContext* ctx, const CvValue* args, int n, void* user) {
-    (void)ctx;
-    (void)user;
-    if (n != 1 || args[0].tag != CV_INT) return cv_void();
-    return cv_add(args[0], args[0]);
-}
-```
-
-```sh
-cc -std=c11 -I include -c twice.c -o twice.o
-rook build main.rook --native --link twice.o -o app
-```
-
-Ulangi `--link` untuk menambah objek lain. Binding statis AOT menerima `user` bernilai NULL. Pada VM gunakan API embedding untuk mendaftarkan callback. CLI tidak memuat library native secara dinamis.
+A parent CMake project can supply the default factory for both the interpreter and native runtime by defining `CASTLEVM_PLATFORM_TARGET` and `CASTLEVM_PLATFORM_PACKAGE` before adding this project. The target must implement `rook::makePlatform` from [runtime.hpp](../include/rook/runtime.hpp) and export a matching installed package. [Castrel Engine](https://github.com/Fanorisky/CastrelEngine) provides the SDL2 and PNG implementation.
