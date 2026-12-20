@@ -158,8 +158,13 @@ CvValue* cv_enter(CvContext* ctx, int fn, const CvValue* args) {
     auto& f = ctx->module.functions[fn];
     if (ctx->stack.size() >= 256 || ctx->slots + f.registers > 4194304)
         throw std::runtime_error("stack overflow");
-    Frame frame{fn, {}, std::make_unique<CvValue[]>(f.registers), {}};
+    std::unique_ptr<CvValue[]> registers;
+    if (size_t(f.registers) < ctx->registerCache.size())
+        registers = std::move(ctx->registerCache[f.registers]);
+    if (!registers) registers = std::make_unique_for_overwrite<CvValue[]>(f.registers);
+    Frame frame{fn, {}, std::move(registers), {}};
     if (f.params) std::copy_n(args, f.params, frame.regs.get());
+    std::fill_n(frame.regs.get() + f.params, f.registers - f.params, cv_void());
     if (ctx->options.profile) {
         frame.entered = std::chrono::steady_clock::now();
         ++ctx->stats[fn].calls;
@@ -181,7 +186,10 @@ CvValue cv_leave(CvContext* ctx, CvValue value) {
     if (ctx->options.profile)
         ctx->stats[frame.fn].seconds +=
             std::chrono::duration<double>(std::chrono::steady_clock::now() - frame.entered).count();
-    ctx->slots -= ctx->module.functions[frame.fn].registers;
+    size_t size = ctx->module.functions[frame.fn].registers;
+    ctx->slots -= size;
+    if (size < ctx->registerCache.size() && !ctx->registerCache[size])
+        ctx->registerCache[size] = std::move(frame.regs);
     ctx->stack.pop_back();
     return value;
 }

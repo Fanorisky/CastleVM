@@ -186,7 +186,8 @@ int VM::run() {
 CvValue VM::call(int id, const CvValue* args) {
     auto* r = cv_enter(&ctx, id, args);
     size_t pc = 0;
-    std::vector<CvValue> scratch;
+    CvValue local[8];
+    std::vector<CvValue> overflow;
     while (true) {
         auto& ins = p.functions[id].code[pc++];
         auto l = ins.loc;
@@ -312,11 +313,14 @@ CvValue VM::call(int id, const CvValue* args) {
         case Op::New:
         case Op::Extend:
         case Op::Array: {
-            scratch.clear();
-            for (int arg : ins.args)
-                scratch.push_back(r[arg]);
-            auto* data = scratch.data();
-            int n = int(scratch.size());
+            const int n = int(ins.args.size());
+            auto* data = local;
+            if (ins.args.size() > std::size(local)) {
+                overflow.resize(ins.args.size());
+                data = overflow.data();
+            }
+            for (int j = 0; j < n; ++j)
+                data[j] = r[ins.args[j]];
             CvValue result;
             if (op == Op::Call)
                 result = call(int(k), data);
