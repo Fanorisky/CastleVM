@@ -33,7 +33,7 @@ bin/castlevm build/hello.rbc
 build/castle_host build/hello.rbc
 ```
 
-The two executions print `Hello from CastleVM!`. For game bytecode, use the [Castrel Engine SDK](https://github.com/Fanorisky/CastrelEngine). See the [runtime reference](docs/runtime.md) for compatibility and the [source build guide](BUILD.md) to rebuild CastleVM from its source archive.
+The two executions print `Hello from CastleVM!`. For game bytecode, use the [Castrel Engine SDK](https://github.com/Fanorisky/CastrelEngine). See the [runtime reference](docs/runtime.md) for the bytecode layout and the [source build guide](BUILD.md) to rebuild CastleVM from its source archive.
 DOC
 tar -C "$tmp" -czf "$dest/$sdk.tar.gz" "$sdk"
 tar -C "$tmp" -czf "$dest/$name-source.tar.gz" "$name"

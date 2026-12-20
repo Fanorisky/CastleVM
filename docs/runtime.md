@@ -1,18 +1,18 @@
 # CastleVM runtime reference
 
-[Overview](../README.md) · [Bahasa Indonesia](id/runtime.md)
+[Overview](../README.md)
 
 A `rook::Program` contains typed registers, bytecode, and the metadata needed for execution. The [C++ example](../examples/assemble.cpp) builds one directly. The [Rook compiler](https://github.com/Fanorisky/RookLang) lowers source code into the same representation and can also translate it to C11.
 
-## Bytecode compatibility
+## Bytecode formats
 
 | Format | Reader | Writer | Change |
 | --- | --- | --- | --- |
-| RBC 1 | Yes | No | Original register instructions and virtual methods |
+| RBC 1 | Yes | No | Register instructions and virtual methods |
 | RBC 2 | Yes | No | Interface metadata, contract tables, and `Dispatch` |
 | RBC 3 | Yes | Yes | `Extend` preserves object identity during derived construction |
 
-`rook::load` verifies the input and records the file version in `Program::inputVersion`. The disassembler shows that version. Saving a loaded program writes the latest format and keeps its instructions. Recompile the original Rook source to change the behavior of constructors compiled before RBC 3.
+`rook::load` verifies the input and records the file version in `Program::inputVersion`. The disassembler shows that version. Saving a loaded program writes the latest format and keeps its instructions.
 
 ## File layout
 

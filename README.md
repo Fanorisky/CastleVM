@@ -2,11 +2,11 @@
 
 CastleVM runs Rook bytecode (`.rbc`) and embeds in C11 and C++20 applications. The interpreter and native programs compiled by [Rook](https://github.com/Fanorisky/RookLang) share the same runtime for values, memory management, native calls, and stack traces.
 
-[Runtime reference](docs/runtime.md) · [C host](examples/host.c) · [C++ bytecode example](examples/assemble.cpp) · [Bahasa Indonesia](docs/id/runtime.md)
+[Runtime reference](docs/runtime.md) · [C host](examples/host.c) · [C++ bytecode example](examples/assemble.cpp) · [Changelog](CHANGELOG.md)
 
 ## Build and run
 
-The standalone build requires CMake 3.20 or later and a C++20 toolchain. The commands below use Ninja on Linux. The included example constructs a program directly through the C++ API, so you can test the VM without installing a Rook compiler.
+The standalone build requires CMake 3.20 or later, a C compiler, and a C++20 toolchain. The commands below use Ninja on Linux. The included example constructs a program directly through the C++ API, so you can test the VM without installing a Rook compiler.
 
 ```sh
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
@@ -44,7 +44,7 @@ build/host/castle_host build/hello.rbc
 For an existing CMake application, enable C++ in the project and link the exported target.
 
 ```cmake
-find_package(CastleVM 1.1 CONFIG REQUIRED)
+find_package(CastleVM 1.0 CONFIG REQUIRED)
 target_link_libraries(my_host PRIVATE CastleVM::castle)
 ```
 
