@@ -25,11 +25,17 @@ struct HeapObject {
     std::string text;
     std::vector<CvValue> values;
 };
+struct LocalBuffer {
+    std::unique_ptr<unsigned char[]> storage;
+    size_t bytes = 0;
+};
 struct Frame {
     int fn;
     Loc loc;
     std::unique_ptr<CvValue[]> regs;
     std::chrono::steady_clock::time_point entered;
+    LocalBuffer buffer{};
+    std::vector<LocalBuffer> moreBuffers{};
 };
 struct Stats {
     uint64_t calls = 0, instructions = 0;

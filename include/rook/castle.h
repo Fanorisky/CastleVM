@@ -87,6 +87,9 @@ CvValue cv_extend(CvValue parent, int base, int derived, int count, const CvValu
 _Noreturn
 #endif
 void cv_bounds_error(int64_t index, size_t length);
+/* Untraced numeric storage owned by the active frame. Growth invalidates
+   pointers into the previous storage. Pass NULL on the first call. */
+void* cv_grow_buffer(CvContext*, void* previous, int64_t* capacity, size_t stride, int64_t hint);
 CvValue cv_get(CvValue, int64_t);
 void cv_set(CvValue, int64_t, CvValue);
 int cv_dispatch(CvContext*, CvValue, int);
