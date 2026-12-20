@@ -7,7 +7,11 @@
 #include <unordered_map>
 
 namespace rook {
+struct Platform;
 struct Options {
+    // A host can replace the build's default platform for one VM instance.
+    using Factory = std::unique_ptr<Platform> (*)(const Options&);
+    Factory platformFactory = nullptr;
     bool headless = false, profile = false, debug = false;
     uint64_t limit = 0, frames = 0;
     size_t stringBudget = 0; // Total allocated string bytes, zero disables the limit.

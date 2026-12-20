@@ -1,5 +1,7 @@
 #pragma once
 #include "rook/runtime.hpp"
+#include <functional>
+#include <optional>
 
 namespace rook {
 class VM {

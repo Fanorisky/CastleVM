@@ -350,7 +350,11 @@ CvValue cv_builtin(CvContext* c, int op, const CvValue* a) {
     case CV_HeapSize:
         return cv_int(c->heap.size());
     default:
-        if (!c->platform) c->platform = makePlatform(c->options);
+        if (!c->platform) {
+            auto factory = c->options.platformFactory;
+            c->platform = factory ? factory(c->options) : makePlatform(c->options);
+            if (!c->platform) throw std::runtime_error("platform factory returned null");
+        }
         return c->platform->call(CvBuiltin(op), a);
     }
     return cv_void();

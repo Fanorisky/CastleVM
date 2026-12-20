@@ -1,0 +1,59 @@
+cmake_minimum_required(VERSION 3.20)
+project(CastleVM VERSION 1.1.0 LANGUAGES C CXX)
+
+include(GNUInstallDirs)
+include(CMakePackageConfigHelpers)
+if(CMAKE_SOURCE_DIR STREQUAL PROJECT_SOURCE_DIR)
+    include(CTest)
+    option(CASTLEVM_SANITIZE "Enable AddressSanitizer and UndefinedBehaviorSanitizer" OFF)
+    if(CASTLEVM_SANITIZE)
+        add_compile_options(-fsanitize=address,undefined -fno-omit-frame-pointer)
+        add_link_options(-fsanitize=address,undefined)
+    endif()
+endif()
+
+set(CMAKE_CXX_EXTENSIONS OFF)
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    add_compile_options(-Wall -Wextra -Wpedantic -ffp-contract=off)
+endif()
+
+add_library(castle_runtime STATIC src/runtime/runtime.cpp)
+add_library(CastleVM::castle_runtime ALIAS castle_runtime)
+target_compile_features(castle_runtime PUBLIC cxx_std_20)
+target_include_directories(castle_runtime PUBLIC
+    $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/include>
+    $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
+
+# An embedding project can supply the default platform for its VM and AOT host.
+# Standalone builds retain the same bytecode IDs without linking any window system.
+if(CASTLEVM_PLATFORM_TARGET)
+    if(NOT TARGET "${CASTLEVM_PLATFORM_TARGET}" OR NOT CASTLEVM_PLATFORM_PACKAGE)
+        message(FATAL_ERROR "Provide a platform target and its installed CMake package name")
+    endif()
+    target_link_libraries(castle_runtime PUBLIC "${CASTLEVM_PLATFORM_TARGET}")
+else()
+    target_sources(castle_runtime PRIVATE src/runtime/no_platform.cpp)
+endif()
+
+add_library(castle STATIC
+    src/vm/embed.cpp src/vm/program.cpp src/vm/bytecode.cpp src/vm/verify.cpp src/vm/vm.cpp)
+add_library(CastleVM::castle ALIAS castle)
+target_link_libraries(castle PUBLIC castle_runtime)
+add_executable(castlevm src/cli/castlevm.cpp)
+target_compile_definitions(castlevm PRIVATE CASTLEVM_VERSION="${PROJECT_VERSION}")
+target_link_libraries(castlevm PRIVATE castle)
+
+set(config_dir "${CMAKE_INSTALL_LIBDIR}/cmake/CastleVM")
+configure_package_config_file(cmake/CastleVMConfig.cmake.in CastleVMConfig.cmake
+    INSTALL_DESTINATION "${config_dir}")
+write_basic_package_version_file(CastleVMConfigVersion.cmake COMPATIBILITY SameMajorVersion)
+install(TARGETS castlevm)
+install(TARGETS castle castle_runtime EXPORT CastleVMTargets)
+install(EXPORT CastleVMTargets NAMESPACE CastleVM:: DESTINATION "${config_dir}")
+install(FILES "${PROJECT_BINARY_DIR}/CastleVMConfig.cmake"
+              "${PROJECT_BINARY_DIR}/CastleVMConfigVersion.cmake" DESTINATION "${config_dir}")
+install(DIRECTORY include/rook DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}")
+
+if(CMAKE_SOURCE_DIR STREQUAL PROJECT_SOURCE_DIR AND BUILD_TESTING)
+    add_subdirectory(tests)
+endif()
