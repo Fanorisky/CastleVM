@@ -48,7 +48,7 @@ A VM permits 256 active frames and 4,194,304 live register slots across the stac
 
 Each VM owns its stack, heap, registered callbacks, and optional platform. The synchronous mark-and-sweep collector starts from all registers in active frames and follows array elements and object fields. Temporary values can stay reachable until a register is overwritten or its function returns. Cycles with no remaining roots are reclaimed.
 
-A returned frame may leave one reusable block for its register count, up to 128 registers per block. A new frame initializes every slot before execution. Calls with up to eight arguments can use local argument storage. Larger calls use a growable argument array.
+A returned frame may leave a reusable register block. The VM caches two blocks per size, with exact sizes through 32 registers and multiples of 16 through 256. Larger frames release their blocks on return. A new frame initializes every live slot before execution. Calls with up to eight arguments can use local argument storage. Larger calls use a growable argument array.
 
 A collection can retain storage for up to 256 reclaimed small objects. The collector clears references, text and class metadata first. Reclaimed storage is excluded from the managed object count. The scratch space used for marking is reused across collections, with a retention limit of 4,096 pointers.
 
