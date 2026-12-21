@@ -42,7 +42,7 @@ A C host reads `CV_FLOAT` from `CvValue.f` and `CV_FLOAT32` from `CvValue.f32`. 
 
 The [verifier](../src/vm/verify.cpp) checks function signatures, class layouts, method tables, register types, branch targets, and definite initialization across reachable control flow. The decoder limits individual tables and accounts for up to 128 MiB of decoded data. These checks do not bound all runtime allocations or the cost of native code. Only run programs and host bindings you trust.
 
-A VM permits 256 active frames and 4,194,304 live register slots across the stack. `--limit N` counts VM instructions. It cannot interrupt a long-running host callback. `--profile` reports inclusive time, which includes nested calls and frame waits.
+A VM permits 256 active frames and 4,194,304 live register slots across the stack. `--limit N` counts VM instructions. It cannot interrupt a long-running host callback. `--profile` reports inclusive time, which includes nested calls and frame waits. It also prints one `Castle GC event` line per collection with heap size before and after, reclaimed object count, and pause duration, followed by the final live heap size. These lines are emitted only in profile mode; a report parser can compute collection totals, high-water heap size, and pause percentiles from the event stream. The reported `pause_ms` ends before its stderr event line is serialized, while function-inclusive profile timings include that logging I/O. Use bounded profile runs and calculate pause percentiles from event lines separately.
 
 ## Memory and ownership
 
@@ -75,4 +75,4 @@ After initialization, `Platform::resolve(name)` can provide a `CvNative` for an 
 
 The runtime passes `--renderer NAME` and `--render-stats` through to the provider in `Options::renderer` and `Options::renderStats`. The provider selects the backend and defines the diagnostics.
 
-A parent CMake project can supply the default factory for both the interpreter and native runtime by defining `CASTLEVM_PLATFORM_TARGET` and `CASTLEVM_PLATFORM_PACKAGE` before adding this project. The target must implement `rook::makePlatform` from [runtime.hpp](../include/rook/runtime.hpp) and export a matching installed package. [Castrel Engine](https://github.com/Fanorisky/CastrelEngine) provides the SDL2 and PNG implementation.
+A parent CMake project can supply the default factory for both the interpreter and native runtime by defining `CASTLEVM_PLATFORM_TARGET` and `CASTLEVM_PLATFORM_PACKAGE` before adding this project. The target must implement `rook::makePlatform` from [runtime.hpp](../include/rook/runtime.hpp) and export a matching installed package. [Castrel Engine](https://github.com/Fanorisky/CastrelEngine) provides the SDL3 and PNG implementation.

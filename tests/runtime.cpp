@@ -19,6 +19,48 @@ template <class F> void reject(F fn, const std::string& expected) {
     }
     throw std::runtime_error("expected error containing " + expected);
 }
+std::string encode(const Program& program) {
+    std::ostringstream out;
+    save(program, out);
+    return out.str();
+}
+std::string versioned(std::string bytes, int version) {
+    bytes.at(4) = char(version);
+    return bytes;
+}
+uint32_t read32(const std::string& bytes, size_t& offset) {
+    require(offset <= bytes.size() && bytes.size() - offset >= 4, "truncated test bytecode");
+    uint32_t value = 0;
+    for (size_t i = 0; i < 4; ++i)
+        value |= uint32_t(static_cast<unsigned char>(bytes[offset++])) << (8 * i);
+    return value;
+}
+void skipString(const std::string& bytes, size_t& offset) {
+    const auto size = read32(bytes, offset);
+    require(size <= bytes.size() - offset, "truncated test string");
+    offset += size;
+}
+size_t firstClassFreeInstruction(const std::string& bytes) {
+    size_t offset = 8 + 4; // Header and entry function.
+    const auto files = read32(bytes, offset);
+    for (uint32_t i = 0; i < files; ++i) skipString(bytes, offset);
+    const auto strings = read32(bytes, offset);
+    for (uint32_t i = 0; i < strings; ++i) skipString(bytes, offset);
+    require(read32(bytes, offset) == 0, "test fixture unexpectedly has classes");
+    const auto functions = read32(bytes, offset);
+    require(functions > 0, "test fixture has no function");
+    skipString(bytes, offset); // Function name.
+    skipString(bytes, offset); // Return type.
+    offset += 4 + 12; // Parameter count and source location.
+    const auto registers = read32(bytes, offset);
+    for (uint32_t i = 0; i < registers; ++i) {
+        skipString(bytes, offset);
+        skipString(bytes, offset);
+    }
+    require(read32(bytes, offset) > 0, "test fixture has no instruction");
+    require(offset < bytes.size(), "truncated first instruction");
+    return offset;
+}
 Program sample() {
     Program p;
     p.entry = 0;
@@ -63,6 +105,98 @@ void codec() {
     code[1].op = Op::Count;
     reject([&] { verify(p); }, "unknown opcode");
 }
+void rbcVersions() {
+    auto base = sample();
+    auto baseBytes = encode(base);
+    auto v1Bytes = versioned(baseBytes, 1);
+    std::istringstream v1(v1Bytes);
+    auto oldBase = load(v1);
+    require(oldBase.inputVersion == 1 && VM(oldBase).run() == 42, "RBC 1 base fixture");
+    require(encode(oldBase) == baseBytes, "RBC 1 did not canonicalize to RBC 4");
+
+    Program dispatch;
+    dispatch.entry = 0;
+    dispatch.files = {"dispatch.rook"};
+    Function main{"main", "Int", 0,
+                   {{"Int", "payload"}, {"Box", "box"}, {"Int", "answer"}}, {}, {}};
+    main.code = {{Op::Int, {}, 0, -1, -1, 42, {}},
+                 {Op::New, {}, 1, -1, -1, 1, {0}},
+                 {Op::Dispatch, {}, 2, -1, -1, 1, {1}},
+                 {Op::Return, {}, 2, -1, -1, 0, {}}};
+    Function contract{"value", "Int", 1, {{"HasValue", "self"}}, {}, {}};
+    Function implementation{"boxValue", "Int", 1,
+                            {{"Box", "self"}, {"Int", "answer"}},
+                            {{Op::Get, {}, 1, 0, -1, 0, {}},
+                             {Op::Return, {}, 1, -1, -1, 0, {}}},
+                            {}};
+    dispatch.functions = {main, contract, implementation};
+    Class interface;
+    interface.name = "HasValue";
+    interface.abstract = true;
+    interface.methods = {1};
+    Class box;
+    box.name = "Box";
+    box.fields = {{"Int", "value"}};
+    box.methods = {2};
+    box.contracts = {{0, {0}}};
+    dispatch.classes = {interface, box};
+    const auto dispatchBytes = encode(dispatch);
+    auto v2Bytes = versioned(dispatchBytes, 2);
+    std::istringstream v2(v2Bytes);
+    auto oldDispatch = load(v2);
+    require(oldDispatch.inputVersion == 2 && VM(oldDispatch).run() == 42,
+            "RBC 2 interface/dispatch fixture");
+    require(encode(oldDispatch) == dispatchBytes, "RBC 2 did not canonicalize to RBC 4");
+    auto invalidV1Dispatch = versioned(dispatchBytes, 1);
+    reject([&] {
+        std::istringstream in(invalidV1Dispatch);
+        load(in);
+    }, "invalid or truncated");
+    auto classFreeV1Dispatch = versioned(baseBytes, 1);
+    const auto firstOpcode = firstClassFreeInstruction(classFreeV1Dispatch);
+    require(classFreeV1Dispatch.at(firstOpcode) == char(Op::Int),
+            "class-free fixture did not locate its first Int opcode");
+    classFreeV1Dispatch.at(firstOpcode) = char(Op::Dispatch);
+    reject([&] {
+        std::istringstream in(classFreeV1Dispatch);
+        load(in);
+    }, "invalid or truncated");
+
+    Program extend;
+    extend.entry = 0;
+    extend.files = {"extend.rook"};
+    Function makeChild{"main", "Int", 0,
+                       {{"Int", "baseValue"}, {"Base", "base"}, {"Int", "ownValue"},
+                        {"Child", "child"}, {"Int", "result"}},
+                       {{Op::Int, {}, 0, -1, -1, 10, {}},
+                        {Op::New, {}, 1, -1, -1, 0, {0}},
+                        {Op::Int, {}, 2, -1, -1, 42, {}},
+                        {Op::Extend, {}, 3, 1, -1, 1, {2}},
+                        {Op::Get, {}, 4, 3, -1, 1, {}},
+                        {Op::Return, {}, 4, -1, -1, 0, {}}},
+                       {}};
+    extend.functions = {makeChild};
+    Class baseClass;
+    baseClass.name = "Base";
+    baseClass.fields = {{"Int", "baseValue"}};
+    Class childClass;
+    childClass.name = "Child";
+    childClass.base = 0;
+    childClass.fields = {{"Int", "baseValue"}, {"Int", "ownValue"}};
+    extend.classes = {baseClass, childClass};
+    const auto extendBytes = encode(extend);
+    auto v3Bytes = versioned(extendBytes, 3);
+    std::istringstream v3(v3Bytes);
+    auto oldExtend = load(v3);
+    require(oldExtend.inputVersion == 3 && VM(oldExtend).run() == 42,
+            "RBC 3 Extend fixture");
+    require(encode(oldExtend) == extendBytes, "RBC 3 did not canonicalize to RBC 4");
+    auto invalidV2Extend = versioned(extendBytes, 2);
+    reject([&] {
+        std::istringstream in(invalidV2Extend);
+        load(in);
+    }, "invalid or truncated");
+}
 void singlePrecision() {
     auto p = sample();
     auto& f = p.functions[0];
@@ -80,6 +214,31 @@ void singlePrecision() {
     bytes[4] = 3;
     std::istringstream legacy(bytes);
     reject([&] { load(legacy); }, "invalid or truncated");
+    Program narrow;
+    narrow.entry = 0;
+    narrow.files = {"float32.rook"};
+    Function narrowMain{"main", "Int", 0,
+                        {{"Float", "wide"}, {"Float32", "narrow"}, {"Float", "widened"},
+                         {"Int", "result"}},
+                        {{Op::Float, {}, 0, -1, -1, std::bit_cast<int64_t>(0.25), {}},
+                         {Op::Builtin, {}, 1, -1, -1, CV_ToFloat32, {0}},
+                         {Op::WidenF32, {}, 2, 1, -1, 0, {}},
+                         {Op::Builtin, {}, 3, -1, -1, CV_ToInt, {2}},
+                         {Op::Return, {}, 3, -1, -1, 0, {}}},
+                        {}};
+    narrow.functions = {narrowMain};
+    const auto narrowBytes = encode(narrow);
+    auto narrowV4 = versioned(narrowBytes, 4);
+    std::istringstream current(narrowV4);
+    auto currentProgram = load(current);
+    require(currentProgram.inputVersion == 4 && VM(currentProgram).run() == 0,
+            "RBC 4 binary32 builtin fixture");
+    require(encode(currentProgram) == narrowBytes, "RBC 4 did not remain canonical");
+    auto narrowV3 = versioned(narrowBytes, 3);
+    reject([&] {
+        std::istringstream old(narrowV3);
+        load(old);
+    }, "invalid or truncated");
     f.code[0].imm = INT64_MAX;
     reject([&] { verify(p); }, "bad Float32 literal");
     f.code[0].imm = 0;
@@ -406,6 +565,30 @@ void heap() {
     auto empty = cv_array(&large, 0, nullptr);
     require(static_cast<HeapObject*>(empty.obj)->cls == -1, "reused class metadata");
 }
+void gcProfile() {
+    CvContext profile;
+    profile.options.profile = true;
+    std::ostringstream report;
+    auto* previous = std::cerr.rdbuf(report.rdbuf());
+    for (int i = 0; i < 257; ++i)
+        profile.allocate(CV_ARRAY);
+    profile.finish();
+    std::cerr.rdbuf(previous);
+    require(report.str().find("Castle GC event: heap_before=256 heap_after=0 reclaimed=256 pause_ms=") !=
+                std::string::npos,
+            "profile omitted GC event details");
+    require(report.str().find("Castle GC end: heap_live=1") != std::string::npos,
+            "profile omitted final live heap size");
+
+    CvContext ordinary;
+    std::ostringstream quiet;
+    previous = std::cerr.rdbuf(quiet.rdbuf());
+    for (int i = 0; i < 257; ++i)
+        ordinary.allocate(CV_ARRAY);
+    ordinary.finish();
+    std::cerr.rdbuf(previous);
+    require(quiet.str().empty(), "unprofiled GC emitted timing output");
+}
 } // namespace
 int main(int argc, char** argv) {
     try {
@@ -413,6 +596,8 @@ int main(int argc, char** argv) {
         std::string name = argv[1];
         if (name == "codec")
             codec();
+        else if (name == "versions")
+            rbcVersions();
         else if (name == "float32")
             singlePrecision();
         else if (name == "host")
@@ -429,6 +614,8 @@ int main(int argc, char** argv) {
             buffers();
         else if (name == "frames")
             frames();
+        else if (name == "gcprofile")
+            gcProfile();
         else
             return 2;
         return 0;
