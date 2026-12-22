@@ -7,6 +7,7 @@
 #include <memory>
 #include <string_view>
 #include <unordered_map>
+#include <vector>
 
 namespace rook {
 struct Platform;
@@ -20,9 +21,11 @@ struct Options {
     fs::path screenshot, input, assets;
     std::string renderer = "auto";
     bool renderStats = false;
+    std::vector<std::string> applicationArgs;
 };
 fs::path defaultAssets(const fs::path& binary);
 void parseOptions(Options&, const std::vector<std::string>& args);
+void parseOptions(Options&, const std::vector<std::string>& args, bool allowDebug);
 struct HeapObject {
     bool marked = false;
     int cls = -1;

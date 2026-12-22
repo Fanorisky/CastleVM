@@ -11,13 +11,14 @@ A `rook::Program` contains typed registers, bytecode, and the metadata needed fo
 | RBC 1 | Yes | No | Register instructions and virtual methods |
 | RBC 2 | Yes | No | Interface metadata, contract tables, and `Dispatch` |
 | RBC 3 | Yes | No | `Extend` preserves object identity during derived construction |
-| RBC 4 | Yes | Yes | Binary32 literals, conversions, arithmetic, and comparisons |
+| RBC 4 | Yes | No | Binary32 literals, conversions, arithmetic, and comparisons |
+| RBC 5 | Yes | Yes | Application standard-library builtins |
 
 `rook::load` verifies the input and records the file version in `Program::inputVersion`. The disassembler shows that version. Saving a loaded program writes the latest format and keeps its instructions.
 
 ## File layout
 
-The [codec](../src/vm/bytecode.cpp) writes little-endian integers. Table lengths and string byte lengths are unsigned 32-bit integers. Strings contain no trailing terminator or embedded NUL. The header for RBC 4 is `52 42 43 00 04 00 00 00`.
+The [codec](../src/vm/bytecode.cpp) writes little-endian integers. Table lengths and string byte lengths are unsigned 32-bit integers. Strings contain no trailing terminator or embedded NUL. The header for RBC 5 is `52 42 43 00 05 00 00 00`.
 
 | Section | Contents, in order |
 | --- | --- |
@@ -55,6 +56,12 @@ A collection can retain storage for up to 256 reclaimed small objects. The colle
 Generated native code can reserve an untraced buffer for numeric records in the current frame. Its first reservation is limited to 1 MiB for supported layouts. Further growth copies the initialized records into a larger buffer. Pointers into the old storage become invalid on growth. Returning from the frame releases every buffer it owns.
 
 A closure holds its captured bindings in an object. Mutable captures use shared heap cells. A suspended coroutine keeps the registers needed to resume. During a frame-boundary reload, the VM rejects changes to active functions, suspended continuations, or incompatible layouts.
+
+## Application options
+
+Pass application arguments after the standalone `--` separator to the CLI or a generated native executable. The runtime preserves all following strings in `Options::applicationArgs`, including strings that resemble runtime flags. C++ hosts can populate the same field directly.
+
+Application builtins run with the host process's filesystem and environment permissions, and file paths resolve from its working directory. Run trusted bytecode.
 
 ## C and C++ hosts
 

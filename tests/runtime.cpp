@@ -112,7 +112,7 @@ void rbcVersions() {
     std::istringstream v1(v1Bytes);
     auto oldBase = load(v1);
     require(oldBase.inputVersion == 1 && VM(oldBase).run() == 42, "RBC 1 base fixture");
-    require(encode(oldBase) == baseBytes, "RBC 1 did not canonicalize to RBC 4");
+    require(encode(oldBase) == baseBytes, "RBC 1 did not canonicalize to RBC 5");
 
     Program dispatch;
     dispatch.entry = 0;
@@ -146,7 +146,7 @@ void rbcVersions() {
     auto oldDispatch = load(v2);
     require(oldDispatch.inputVersion == 2 && VM(oldDispatch).run() == 42,
             "RBC 2 interface/dispatch fixture");
-    require(encode(oldDispatch) == dispatchBytes, "RBC 2 did not canonicalize to RBC 4");
+    require(encode(oldDispatch) == dispatchBytes, "RBC 2 did not canonicalize to RBC 5");
     auto invalidV1Dispatch = versioned(dispatchBytes, 1);
     reject([&] {
         std::istringstream in(invalidV1Dispatch);
@@ -190,7 +190,7 @@ void rbcVersions() {
     auto oldExtend = load(v3);
     require(oldExtend.inputVersion == 3 && VM(oldExtend).run() == 42,
             "RBC 3 Extend fixture");
-    require(encode(oldExtend) == extendBytes, "RBC 3 did not canonicalize to RBC 4");
+    require(encode(oldExtend) == extendBytes, "RBC 3 did not canonicalize to RBC 5");
     auto invalidV2Extend = versioned(extendBytes, 2);
     reject([&] {
         std::istringstream in(invalidV2Extend);
@@ -233,7 +233,7 @@ void singlePrecision() {
     auto currentProgram = load(current);
     require(currentProgram.inputVersion == 4 && VM(currentProgram).run() == 0,
             "RBC 4 binary32 builtin fixture");
-    require(encode(currentProgram) == narrowBytes, "RBC 4 did not remain canonical");
+    require(encode(currentProgram) == narrowBytes, "RBC 4 did not canonicalize to RBC 5");
     auto narrowV3 = versioned(narrowBytes, 3);
     reject([&] {
         std::istringstream old(narrowV3);
@@ -589,6 +589,57 @@ void gcProfile() {
     std::cerr.rdbuf(previous);
     require(quiet.str().empty(), "unprofiled GC emitted timing output");
 }
+void stdlib() {
+    Options opts;
+    parseOptions(opts, {"--renderer", "custom", "--", "first", "--headless", "--debug"}, true);
+    require(opts.renderer == "custom" && !opts.headless && !opts.debug &&
+                opts.applicationArgs == std::vector<std::string>{"first", "--headless", "--debug"},
+            "application args were not separated from runtime flags");
+
+    CvContext ctx;
+    ctx.options = opts;
+    auto args = cv_builtin(&ctx, CV_StdArgs, nullptr);
+    require(cv_length(args).i == 3 && display(ctx, cv_get(args, 0)) == "first" &&
+                display(ctx, cv_get(args, 2)) == "--debug",
+            "application arguments were not returned as strings");
+
+    auto input = cv_string(&ctx, R"({"k":"\uD83D\uDE80\u0000","n":9.001e999})");
+    auto tokens = cv_builtin(&ctx, CV_StdJsonTokens, &input);
+    const auto text = cv_get(tokens, 8);
+    require(display(ctx, cv_get(tokens, 0)) == "ok" &&
+                display(ctx, text) == std::string("\xF0\x9F\x9A\x80\0", 5) &&
+                display(ctx, cv_get(tokens, 16)) == "9.001e999",
+            "JSON tokenizer did not preserve Unicode or number spelling");
+    auto quoted = cv_builtin(&ctx, CV_StdJsonQuote, &text);
+    require(display(ctx, cv_get(quoted, 0)) == "\"🚀\\u0000\"", "JSON string escaping");
+    auto invalid = cv_string(&ctx, R"("\ud800")");
+    tokens = cv_builtin(&ctx, CV_StdJsonTokens, &invalid);
+    require(display(ctx, cv_get(tokens, 0)) == "error", "unpaired surrogate was accepted");
+
+    auto number = cv_string(&ctx, "-1.25e2");
+    auto parsed = cv_builtin(&ctx, CV_StdJsonFloat, &number);
+    require(cv_length(parsed).i == 1 && cv_get(parsed, 0).f == -125, "JSON number conversion");
+    number = cv_string(&ctx, "1e9999");
+    parsed = cv_builtin(&ctx, CV_StdJsonFloat, &number);
+    require(cv_length(parsed).i == 0, "JSON number overflow was accepted");
+
+    auto pathParts = std::array<CvValue, 2>{cv_string(&ctx, "a/"), cv_string(&ctx, "b/../c.txt")};
+    require(display(ctx, cv_builtin(&ctx, CV_StdPathJoin, pathParts.data())) == "a/c.txt",
+            "path join normalization");
+    require(cv_builtin(&ctx, CV_StdUnixMillis, nullptr).tag == CV_INT &&
+                cv_builtin(&ctx, CV_StdMonotonicMillis, nullptr).tag == CV_INT,
+            "clock builtins did not return Int");
+
+    auto p = sample();
+    p.functions[0].code[0] = {Op::Builtin, {}, 0, -1, -1, CV_StdUnixMillis, {}};
+    const auto bytes = encode(p);
+    std::istringstream current(bytes);
+    require(load(current).inputVersion == 5, "new builtin did not encode as RBC 5");
+    for (int version = 1; version < 5; ++version) {
+        std::istringstream old(versioned(bytes, version));
+        reject([&] { load(old); }, "invalid or truncated");
+    }
+}
 } // namespace
 int main(int argc, char** argv) {
     try {
@@ -616,6 +667,8 @@ int main(int argc, char** argv) {
             frames();
         else if (name == "gcprofile")
             gcProfile();
+        else if (name == "stdlib")
+            stdlib();
         else
             return 2;
         return 0;

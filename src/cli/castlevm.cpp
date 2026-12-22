@@ -10,7 +10,7 @@ int main(int argc, char** argv) {
     if (argc < 2 || std::string(argv[1]) == "--help" || std::string(argv[1]) == "-h") {
         std::cerr << "Usage: castlevm FILE.rbc [--debug] [--profile] [--limit N] [--headless] "
                      "[--frames N] [--assets DIR] [--input FILE] [--screenshot FILE.png] "
-                     "[--renderer NAME] [--render-stats]\n";
+                     "[--renderer NAME] [--render-stats] [-- ARG...]\n";
         return argc < 2 ? 1 : 0;
     }
     try {
@@ -19,13 +19,7 @@ int main(int argc, char** argv) {
         auto p = load(in);
         Options opts;
         opts.assets = defaultAssets(argv[1]);
-        std::vector<std::string> args;
-        for (int i = 2; i < argc; ++i)
-            if (std::string(argv[i]) == "--debug")
-                opts.debug = true;
-            else
-                args.emplace_back(argv[i]);
-        parseOptions(opts, args);
+        parseOptions(opts, {argv + 2, argv + argc}, true);
         return VM(std::move(p), opts).run();
     } catch (const std::exception& e) {
         std::cerr << e.what() << "\n";

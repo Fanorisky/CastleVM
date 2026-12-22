@@ -1,4 +1,5 @@
 #include "rook/program.hpp"
+#include "rook/castle.h"
 #include <algorithm>
 #include <deque>
 #include <optional>
@@ -289,6 +290,7 @@ struct Verifier {
         }
         case Op::Builtin: {
             index(i.imm, builtins());
+            check(p.inputVersion >= 5 || i.imm < CV_StdArgs, "application builtin requires RBC 5");
             auto& b = builtins()[i.imm];
             check(b.params.size() == i.args.size(), "wrong builtin arity");
             for (size_t j = 0; j < i.args.size(); ++j)
