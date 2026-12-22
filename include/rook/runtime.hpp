@@ -11,6 +11,7 @@
 
 namespace rook {
 struct Platform;
+struct ProcessRegistry;
 struct Options {
     // A host can replace the build's default platform for one VM instance.
     using Factory = std::unique_ptr<Platform> (*)(const Options&);
@@ -119,6 +120,7 @@ struct CvContext {
     std::map<int, rook::Stats> stats;
     std::unordered_map<std::string, rook::Binding, rook::BindingHash, std::equal_to<>> bindings;
     std::unique_ptr<rook::Platform> platform;
+    std::shared_ptr<rook::ProcessRegistry> processes;
     uint64_t ticks = 0, rng = 1;
     size_t threshold = 256, slots = 0;
     size_t stringBytes = 0;

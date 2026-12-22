@@ -455,7 +455,7 @@ CvValue cv_builtin(CvContext* c, int op, const CvValue* a) {
     case CV_HeapSize:
         return cv_int(c->heap.size());
     default:
-        if (op >= CV_StdArgs && op <= CV_StdBytesFromRawString)
+        if (op >= CV_StdArgs && op <= CV_StdProcessPoll)
             return detail::applicationBuiltin(c, CvBuiltin(op), a);
         if (!c->platform) {
             auto factory = c->options.platformFactory;

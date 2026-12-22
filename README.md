@@ -28,9 +28,9 @@ The last command prints `Hello from CastleVM!`. To execute the same file inside 
 | `castlevm program.rbc --profile` | Print function counts, inclusive timings, and GC event details to stderr |
 | `castlevm program.rbc --limit 1000000` | Stop after a million VM instructions |
 
-The loader accepts RBC 1 through 6. The writer emits RBC 6. A successful run returns the integer result of `main`, or zero for a `Void` entry point. Use trusted programs and bindings. A verified program can still consume memory and call native code.
+The loader accepts RBC 1 through 7. The writer emits RBC 7. A successful run returns the integer result of `main`, or zero for a `Void` entry point. Use trusted programs and bindings. A verified program can still consume memory and call native code.
 
-RBC 6 adds managed `Bytes` values for binary files and process output. Executing child processes or accessing files uses the host process's permissions.
+RBC 6 adds managed `Bytes` values for binary files and process output. RBC 7 adds asynchronous process start and polling builtins. Executing child processes or accessing files uses the host process's permissions.
 
 ## Embed the VM
 

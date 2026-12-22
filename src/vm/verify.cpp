@@ -293,6 +293,8 @@ struct Verifier {
         case Op::Builtin: {
             index(i.imm, builtins());
             check(p.inputVersion >= 5 || i.imm < CV_StdArgs, "application builtin requires RBC 5");
+            check(p.inputVersion >= 7 || i.imm < CV_StdProcessStart,
+                  "asynchronous process builtins require RBC 7");
             auto& b = builtins()[i.imm];
             check(b.params.size() == i.args.size(), "wrong builtin arity");
             for (size_t j = 0; j < i.args.size(); ++j)
