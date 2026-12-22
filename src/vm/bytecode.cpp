@@ -124,7 +124,8 @@ struct Reader {
                 ins.imm = number<int64_t>();
                 if (ins.op == Op::Builtin &&
                     ((version < 4 && ins.imm >= CV_ToFloat32) ||
-                     (version < 5 && ins.imm >= CV_StdArgs)))
+                     (version < 5 && ins.imm >= CV_StdArgs) ||
+                     (version < 6 && ins.imm >= CV_StdBytesFromArray)))
                     bad();
                 indices(ins.args);
             }

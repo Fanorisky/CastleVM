@@ -12,13 +12,14 @@ A `rook::Program` contains typed registers, bytecode, and the metadata needed fo
 | RBC 2 | Yes | No | Interface metadata, contract tables, and `Dispatch` |
 | RBC 3 | Yes | No | `Extend` preserves object identity during derived construction |
 | RBC 4 | Yes | No | Binary32 literals, conversions, arithmetic, and comparisons |
-| RBC 5 | Yes | Yes | Application standard-library builtins |
+| RBC 5 | Yes | No | Application standard-library builtins |
+| RBC 6 | Yes | Yes | Managed Bytes values and process/file byte APIs |
 
 `rook::load` verifies the input and records the file version in `Program::inputVersion`. The disassembler shows that version. Saving a loaded program writes the latest format and keeps its instructions.
 
 ## File layout
 
-The [codec](../src/vm/bytecode.cpp) writes little-endian integers. Table lengths and string byte lengths are unsigned 32-bit integers. Strings contain no trailing terminator or embedded NUL. The header for RBC 5 is `52 42 43 00 05 00 00 00`.
+The [codec](../src/vm/bytecode.cpp) writes little-endian integers. Table lengths and string byte lengths are unsigned 32-bit integers. Strings contain no trailing terminator or embedded NUL. The header for RBC 6 is `52 42 43 00 06 00 00 00`.
 
 | Section | Contents, in order |
 | --- | --- |
@@ -37,7 +38,7 @@ The ordinal positions in [program.hpp](../include/rook/program.hpp) and [builtin
 
 `Float` uses IEEE 754 binary64. `Float32` uses binary32. The `Float32` opcode stores the 32-bit bit pattern in the low half of the immediate and requires the upper half to be zero. `WidenF32` converts a binary32 operand to binary64 exactly. The `float32` builtin rounds a binary64 input at the conversion site. Arithmetic instructions for binary32 round their results before the next operation. Both formats trap on division by either signed zero.
 
-A C host reads `CV_FLOAT` from `CvValue.f` and `CV_FLOAT32` from `CvValue.f32`. Return `cv_float32(value)` from a binding declared with a binary32 result. The tags for existing values keep their numeric IDs. Only strings, arrays and objects are managed references.
+A C host reads `CV_FLOAT` from `CvValue.f` and `CV_FLOAT32` from `CvValue.f32`. Return `cv_float32(value)` from a binding declared with a binary32 result. The tags for existing values keep their numeric IDs. Strings, arrays, objects and Bytes are managed references.
 
 ## Verification and resource limits
 
@@ -53,6 +54,8 @@ A returned frame may leave a reusable register block. The VM caches two blocks p
 
 A collection can retain storage for up to 256 reclaimed small objects. The collector clears references, text and class metadata first. Reclaimed storage is excluded from the managed object count. The scratch space used for marking is reused across collections, with a retention limit of 4,096 pointers.
 
+`Bytes` is a managed mutable sequence of 8-bit values. The C ABI exposes its data and size through `cv_bytes_data` and `cv_bytes_size`. The data pointer is read-only and remains valid while the Bytes object is alive.
+
 Generated native code can reserve an untraced buffer for numeric records in the current frame. Its first reservation is limited to 1 MiB for supported layouts. Further growth copies the initialized records into a larger buffer. Pointers into the old storage become invalid on growth. Returning from the frame releases every buffer it owns.
 
 A closure holds its captured bindings in an object. Mutable captures use shared heap cells. A suspended coroutine keeps the registers needed to resume. During a frame-boundary reload, the VM rejects changes to active functions, suspended continuations, or incompatible layouts.
@@ -61,7 +64,7 @@ A closure holds its captured bindings in an object. Mutable captures use shared 
 
 Pass application arguments after the standalone `--` separator to the CLI or a generated native executable. The runtime preserves all following strings in `Options::applicationArgs`, including strings that resemble runtime flags. C++ hosts can populate the same field directly.
 
-Application builtins run with the host process's filesystem and environment permissions, and file paths resolve from its working directory. Run trusted bytecode.
+Application builtins run with the host process's filesystem and environment permissions, and file paths resolve from its working directory. `process.run` launches the requested executable without a shell, inherits the current working directory and environment, blocks until exit, and captures stdout and stderr as byte strings. A process terminated by a signal is reported as `128 + signal number`. Run trusted bytecode.
 
 ## C and C++ hosts
 

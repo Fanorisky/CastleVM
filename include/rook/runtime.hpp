@@ -30,6 +30,7 @@ struct HeapObject {
     bool marked = false;
     int cls = -1;
     std::string text;
+    std::vector<uint8_t> bytes;
     std::vector<CvValue> values;
 };
 struct LocalBuffer {

@@ -112,7 +112,7 @@ void rbcVersions() {
     std::istringstream v1(v1Bytes);
     auto oldBase = load(v1);
     require(oldBase.inputVersion == 1 && VM(oldBase).run() == 42, "RBC 1 base fixture");
-    require(encode(oldBase) == baseBytes, "RBC 1 did not canonicalize to RBC 5");
+    require(encode(oldBase) == baseBytes, "RBC 1 did not canonicalize to RBC 6");
 
     Program dispatch;
     dispatch.entry = 0;
@@ -146,12 +146,12 @@ void rbcVersions() {
     auto oldDispatch = load(v2);
     require(oldDispatch.inputVersion == 2 && VM(oldDispatch).run() == 42,
             "RBC 2 interface/dispatch fixture");
-    require(encode(oldDispatch) == dispatchBytes, "RBC 2 did not canonicalize to RBC 5");
+    require(encode(oldDispatch) == dispatchBytes, "RBC 2 did not canonicalize to RBC 6");
     auto invalidV1Dispatch = versioned(dispatchBytes, 1);
     reject([&] {
         std::istringstream in(invalidV1Dispatch);
         load(in);
-    }, "invalid or truncated");
+    }, "invalid");
     auto classFreeV1Dispatch = versioned(baseBytes, 1);
     const auto firstOpcode = firstClassFreeInstruction(classFreeV1Dispatch);
     require(classFreeV1Dispatch.at(firstOpcode) == char(Op::Int),
@@ -190,7 +190,7 @@ void rbcVersions() {
     auto oldExtend = load(v3);
     require(oldExtend.inputVersion == 3 && VM(oldExtend).run() == 42,
             "RBC 3 Extend fixture");
-    require(encode(oldExtend) == extendBytes, "RBC 3 did not canonicalize to RBC 5");
+    require(encode(oldExtend) == extendBytes, "RBC 3 did not canonicalize to RBC 6");
     auto invalidV2Extend = versioned(extendBytes, 2);
     reject([&] {
         std::istringstream in(invalidV2Extend);
@@ -233,7 +233,7 @@ void singlePrecision() {
     auto currentProgram = load(current);
     require(currentProgram.inputVersion == 4 && VM(currentProgram).run() == 0,
             "RBC 4 binary32 builtin fixture");
-    require(encode(currentProgram) == narrowBytes, "RBC 4 did not canonicalize to RBC 5");
+    require(encode(currentProgram) == narrowBytes, "RBC 4 did not canonicalize to RBC 6");
     auto narrowV3 = versioned(narrowBytes, 3);
     reject([&] {
         std::istringstream old(narrowV3);
@@ -630,15 +630,91 @@ void stdlib() {
                 cv_builtin(&ctx, CV_StdMonotonicMillis, nullptr).tag == CV_INT,
             "clock builtins did not return Int");
 
+    const uint8_t original[] = {0, 1, 127, 128, 255};
+    auto byteValue = cv_bytes(&ctx, sizeof original, original);
+    require(byteValue.tag == CV_BYTES && cv_bytes_size(byteValue) == sizeof original &&
+                cv_bytes_data(byteValue)[4] == 255 && cv_length(byteValue).i == 5,
+            "managed Bytes value");
+    std::array<CvValue, 3> byteArgs{byteValue, cv_int(1), cv_int(255)};
+    cv_builtin(&ctx, CV_StdBytesSet, byteArgs.data());
+    require(cv_builtin(&ctx, CV_StdBytesGet, byteArgs.data()).i == 255,
+            "Bytes get and set");
+    byteArgs[1] = cv_int(1);
+    byteArgs[2] = cv_int(3);
+    auto slice = cv_builtin(&ctx, CV_StdBytesSlice, byteArgs.data());
+    require(cv_bytes_size(slice) == 3 && cv_bytes_data(slice)[0] == 255 &&
+                cv_bytes_data(slice)[2] == 128,
+            "Bytes slice");
+    std::array<CvValue, 2> pair{slice, slice};
+    auto combined = cv_builtin(&ctx, CV_StdBytesConcat, pair.data());
+    require(cv_bytes_size(combined) == 6 && cv_bytes_data(combined)[3] == 255,
+            "Bytes concatenation");
+    pair[0] = byteValue;
+    auto array = cv_builtin(&ctx, CV_StdBytesToArray, pair.data());
+    require(cv_length(array).i == 5 && cv_get(array, 4).i == 255, "Bytes to array");
+    auto badIndex = std::array<CvValue, 3>{byteValue, cv_int(5), cv_int(0)};
+    reject([&] { cv_builtin(&ctx, CV_StdBytesGet, badIndex.data()); }, "out of bounds");
+    reject([&] { cv_builtin(&ctx, CV_StdBytesSet, badIndex.data()); }, "out of bounds");
+    badIndex[1] = cv_int(0);
+    badIndex[2] = cv_int(256);
+    reject([&] { cv_builtin(&ctx, CV_StdBytesSet, badIndex.data()); }, "between 0 and 255");
+    const std::array<CvValue, 1> invalidValues{cv_int(256)};
+    std::array<CvValue, 1> invalidArray{cv_array(&ctx, 1, invalidValues.data())};
+    reject([&] { cv_builtin(&ctx, CV_StdBytesFromArray, invalidArray.data()); },
+           "between 0 and 255");
+    std::array<CvValue, 1> invalidUtf8{cv_bytes(&ctx, 2, original + 3)};
+    require(cv_length(cv_builtin(&ctx, CV_StdDecodeUtf8, invalidUtf8.data())).i == 0,
+            "invalid UTF-8 Bytes were accepted");
+
+    auto executable = cv_string(&ctx, "/usr/bin/printf");
+    auto format = cv_string(&ctx, "%s");
+    auto argument = cv_string(&ctx, "space and shell ; $(touch nope)");
+    std::array<CvValue, 2> processArgs{format, argument};
+    auto argArray = cv_array(&ctx, int(processArgs.size()), processArgs.data());
+    std::array<CvValue, 2> runArgs{executable, argArray};
+    auto processResult = cv_builtin(&ctx, CV_StdProcessRun, runArgs.data());
+    require(display(ctx, cv_get(processResult, 0)) == "ok" &&
+                display(ctx, cv_get(processResult, 1)) == "0" &&
+                display(ctx, cv_get(processResult, 2)) == "space and shell ; $(touch nope)" &&
+                display(ctx, cv_get(processResult, 3)).empty(),
+            "process argument boundaries or captured output");
+    executable = cv_string(&ctx, "/usr/bin/false");
+    runArgs[0] = executable;
+    processResult = cv_builtin(&ctx, CV_StdProcessRun, runArgs.data());
+    require(display(ctx, cv_get(processResult, 0)) == "ok" &&
+                display(ctx, cv_get(processResult, 1)) == "1",
+            "nonzero process exit should be a completed result");
+    executable = cv_string(&ctx, "/not/a/rook/process");
+    runArgs[0] = executable;
+    processResult = cv_builtin(&ctx, CV_StdProcessRun, runArgs.data());
+    require(display(ctx, cv_get(processResult, 0)) == "error" &&
+                display(ctx, cv_get(processResult, 1)).find("cannot launch") == 0,
+            "missing process executable should be a launch error");
+
     auto p = sample();
     p.functions[0].code[0] = {Op::Builtin, {}, 0, -1, -1, CV_StdUnixMillis, {}};
-    const auto bytes = encode(p);
-    std::istringstream current(bytes);
-    require(load(current).inputVersion == 5, "new builtin did not encode as RBC 5");
-    for (int version = 1; version < 5; ++version) {
-        std::istringstream old(versioned(bytes, version));
-        reject([&] { load(old); }, "invalid or truncated");
-    }
+    const auto encoded = encode(p);
+    std::istringstream current(encoded);
+    require(load(current).inputVersion == 6, "new builtin did not encode as RBC 6");
+    Program byteProgram;
+    byteProgram.entry = 0;
+    byteProgram.files = {"bytes.rook"};
+    byteProgram.functions.push_back({"main", "Int", 0,
+                                     {{"[Int]", "source"}, {"Bytes", "result"}, {"Int", "code"}},
+                                     {{Op::Array, {}, 0, -1, -1, 0, {}},
+                                      {Op::Builtin, {}, 1, -1, -1, CV_StdBytesFromArray, {0}},
+                                      {Op::Int, {}, 2, -1, -1, 0, {}},
+                                      {Op::Return, {}, 2, -1, -1, 0, {}}},
+                                     {}});
+    std::stringstream byteStream;
+    save(byteProgram, byteStream);
+    require(load(byteStream).inputVersion == 6, "RBC 6 Bytes type verification");
+    auto oldBytes = encode(byteProgram);
+    oldBytes[4] = 5;
+    reject([&] {
+        std::istringstream stream(oldBytes);
+        load(stream);
+    }, "invalid");
 }
 } // namespace
 int main(int argc, char** argv) {

@@ -5,6 +5,7 @@
 - Provide shared application builtins for JSON, UTF-8 text files, paths, environment variables, arguments, and clocks.
 
 - Add verified binary32 arithmetic and the `CV_FLOAT32` host value. The writer emits RBC 5 and the loader accepts RBC 1 through 5.
+- Add managed `Bytes`, binary file APIs, UTF-8 conversion, and direct process execution. The writer emits RBC 6 and the loader accepts RBC 1 through 6.
 - Reuse small register blocks and reclaimed object storage within each VM.
 - Specialize instruction dispatch and verified copy operations while keeping profiling, debugging and instruction budgets precise.
 - Support native frame buffers and stack headroom checks for compiled Rook code.
