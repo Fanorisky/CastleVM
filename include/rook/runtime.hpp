@@ -11,7 +11,14 @@
 
 namespace rook {
 struct Platform;
+struct Network;
 struct ProcessRegistry;
+struct RuntimeMetrics {
+    uint64_t allocations = 0, collections = 0, reclaimed = 0;
+    uint64_t resumes = 0, awaits = 0, cancelled = 0, queuePeak = 0;
+    uint64_t httpCompleted = 0, httpErrors = 0;
+    double gcMs = 0, resumeMs = 0, awaitMs = 0, httpMs = 0;
+};
 struct Options {
     // A host can replace the build's default platform for one VM instance.
     using Factory = std::unique_ptr<Platform> (*)(const Options&);
@@ -121,6 +128,11 @@ struct CvContext {
     std::unordered_map<std::string, rook::Binding, rook::BindingHash, std::equal_to<>> bindings;
     std::unique_ptr<rook::Platform> platform;
     std::shared_ptr<rook::ProcessRegistry> processes;
+    std::shared_ptr<rook::Network> network;
+    rook::RuntimeMetrics metrics;
+    std::unordered_map<rook::HeapObject*, std::chrono::steady_clock::time_point> suspended;
+    std::unordered_map<rook::HeapObject*, std::chrono::steady_clock::time_point> awaiting;
+    bool waitingForIO = false;
     uint64_t ticks = 0, rng = 1;
     size_t threshold = 256, slots = 0;
     size_t stringBytes = 0;

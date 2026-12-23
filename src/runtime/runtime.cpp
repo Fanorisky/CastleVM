@@ -1,4 +1,6 @@
 #include "values.hpp"
+#include "network.hpp"
+#include <thread>
 #include <algorithm>
 #include <charconv>
 #include <cmath>
@@ -119,7 +121,32 @@ void parseOptions(Options& o, const std::vector<std::string>& args) {
     parseOptions(o, args, false);
 }
 } // namespace rook
+namespace rook::detail {
+namespace {
+HeapObject* taskReceiver(CvContext* ctx, const Frame& frame, std::string_view method) {
+    const auto& fn = ctx->module.functions[frame.fn];
+    std::string_view name(fn.name);
+    if (fn.params && name.starts_with("$frame") && name.find("$task$") != name.npos &&
+        name.ends_with(method) && frame.regs[0].tag == CV_OBJECT)
+        return static_cast<HeapObject*>(frame.regs[0].obj);
+    return nullptr;
+}
+void releaseTask(CvContext* ctx, HeapObject* task) {
+    releaseProcesses(ctx, task);
+    releaseHttp(ctx, task);
+    ctx->suspended.erase(task);
+    ctx->awaiting.erase(task);
+}
+} // namespace
+HeapObject* activeTask(CvContext* ctx) {
+    for (auto it = ctx->stack.rbegin(); it != ctx->stack.rend(); ++it)
+        if (auto* task = taskReceiver(ctx, *it, ".resume")) return task;
+    return nullptr;
+}
+} // namespace rook::detail
+
 CvValue CvContext::allocate(CvTag tag) {
+    if (options.profile) ++metrics.allocations;
     if (!inNative && heap.size() >= threshold) collect();
     auto& ptr = spareCount ? heap.emplace_back(std::move(spareObjects[--spareCount]))
                            : heap.emplace_back(std::make_unique<HeapObject>());
@@ -154,6 +181,8 @@ void CvContext::collect() {
     }
     std::erase_if(heap, [&](auto& ptr) {
         if (ptr->marked) return false;
+        if (ptr->cls >= 0 && (options.profile || processes || network))
+            detail::releaseTask(this, ptr.get());
         // Keep small backing stores for subsequent values, with no outgoing
         // references, class metadata, string contents or oversized capacity.
         if (spareCount < spareObjects.size() && ptr->values.capacity() <= 16 &&
@@ -174,6 +203,9 @@ void CvContext::collect() {
         const double pauseMs =
             std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started)
                 .count();
+        ++metrics.collections;
+        metrics.gcMs += pauseMs;
+        metrics.reclaimed += before - heap.size();
         std::cerr << "Castle GC event: heap_before=" << before << " heap_after=" << heap.size()
                   << " reclaimed=" << before - heap.size() << " pause_ms=" << pauseMs << '\n';
     }
@@ -195,6 +227,14 @@ void CvContext::finish() {
     if (!options.profile) return;
     std::cerr << "Castle profile: " << ticks << " instructions\n";
     std::cerr << "Castle GC end: heap_live=" << heap.size() << '\n';
+    std::cerr << "Castle memory: allocations=" << metrics.allocations
+              << " collections=" << metrics.collections << " reclaimed=" << metrics.reclaimed
+              << " pause_ms=" << metrics.gcMs << '\n';
+    std::cerr << "Castle tasks: resumes=" << metrics.resumes << " resume_ms=" << metrics.resumeMs
+              << " awaits=" << metrics.awaits << " await_ms=" << metrics.awaitMs
+              << " cancelled=" << metrics.cancelled << " queue_peak=" << metrics.queuePeak << '\n';
+    std::cerr << "Castle HTTP: completed=" << metrics.httpCompleted << " errors=" << metrics.httpErrors
+              << " latency_ms=" << metrics.httpMs << '\n';
     std::cerr << "calls\tinstructions\tinclusive ms\tfunction\n";
     for (auto& [id, s] : stats)
         std::cerr << s.calls << "\t" << s.instructions << "\t" << s.seconds * 1000 << "\t"
@@ -212,6 +252,10 @@ CvValue* cv_enter(CvContext* ctx, int fn, const CvValue* args) {
     if (ctx->options.profile) {
         frame.entered = std::chrono::steady_clock::now();
         ++ctx->stats[fn].calls;
+        if (auto* task = detail::taskReceiver(ctx, frame, ".resume")) {
+            ++ctx->metrics.resumes;
+            ctx->suspended.erase(task);
+        }
     }
     ctx->slots += f.registers;
     ctx->stack.push_back(std::move(frame));
@@ -222,9 +266,18 @@ void cv_tick(CvContext* ctx, int file, int line, int column) {
 }
 CvValue cv_leave(CvContext* ctx, CvValue value) {
     auto& frame = ctx->stack.back();
-    if (ctx->options.profile)
-        ctx->stats[frame.fn].seconds +=
-            std::chrono::duration<double>(std::chrono::steady_clock::now() - frame.entered).count();
+    if (ctx->options.profile) {
+        auto now = std::chrono::steady_clock::now();
+        double elapsed = std::chrono::duration<double>(now - frame.entered).count();
+        ctx->stats[frame.fn].seconds += elapsed;
+        if (auto* task = detail::taskReceiver(ctx, frame, ".resume")) {
+            ctx->metrics.resumeMs += elapsed * 1000;
+            if (value.tag == CV_BOOL && value.i) {
+                ctx->suspended.emplace(task, now);
+                ctx->metrics.queuePeak = std::max<uint64_t>(ctx->metrics.queuePeak, ctx->suspended.size());
+            }
+        }
+    }
     size_t size = ctx->module.functions[frame.fn].registers;
     ctx->slots -= size;
     ctx->registerCache.put(size, frame.regs);
@@ -449,12 +502,41 @@ CvValue cv_builtin(CvContext* c, int op, const CvValue* a) {
             throw std::runtime_error("substring out of bounds");
         return stringValue(c, text.substr(a[1].i, a[2].i));
     }
+    case CV_StdTaskAwait:
+        if (c->options.profile) {
+            auto* task = detail::activeTask(c);
+            if (a[0].i) {
+                ++c->metrics.awaits;
+                c->awaiting[task] = std::chrono::steady_clock::now();
+            } else if (auto item = c->awaiting.find(task); item != c->awaiting.end()) {
+                c->metrics.awaitMs += std::chrono::duration<double, std::milli>(
+                    std::chrono::steady_clock::now() - item->second).count();
+                c->awaiting.erase(item);
+            }
+        }
+        break;
+    case CV_StdTaskCancel:
+        if (!c->stack.empty()) {
+            if (auto* task = detail::taskReceiver(c, c->stack.back(), ".cancel")) {
+                detail::releaseTask(c, task);
+                if (c->options.profile) ++c->metrics.cancelled;
+            }
+        }
+        break;
+    case CV_StdTaskIdle:
+        if (c->waitingForIO) {
+            c->waitingForIO = false;
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        break;
     case CV_Collect:
         c->collect();
         break;
     case CV_HeapSize:
         return cv_int(c->heap.size());
     default:
+        if (op >= CV_StdHttpStart && op <= CV_StdHttpClose)
+            return detail::httpBuiltin(c, CvBuiltin(op), a);
         if (op >= CV_StdArgs && op <= CV_StdProcessPoll)
             return detail::applicationBuiltin(c, CvBuiltin(op), a);
         if (!c->platform) {

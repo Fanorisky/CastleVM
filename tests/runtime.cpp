@@ -751,6 +751,63 @@ void stdlib() {
         load(stream);
     }, "asynchronous process builtins require RBC 7");
 }
+void networking() {
+    CvContext ctx;
+    ctx.options.profile = true;
+    ctx.inNative = true;
+    auto str = [&](const char* s) { return cv_string(&ctx, s); };
+    auto call = [&](CvBuiltin op, std::initializer_list<CvValue> args) {
+        return cv_builtin(&ctx, op, args.begin());
+    };
+    auto field = [&](CvValue reply, int i) { return display(ctx, cv_get(reply, i)); };
+    auto empty = cv_array(&ctx, 0, nullptr);
+    uint8_t bytes[]{0, 127, 255};
+    auto body = cv_bytes(&ctx, sizeof bytes, bytes);
+    auto listen = call(CV_StdHttpListen, {str("127.0.0.1"), cv_int(0), str(""), str("")});
+    require(field(listen, 0) == "ok", "could not listen on localhost");
+    auto listener = cv_get(listen, 1);
+    auto url = "http://127.0.0.1:" + field(listen, 2) + "/data";
+    auto start = call(CV_StdHttpStart, {str("POST"), str(url.c_str()), empty, body, str("")});
+    require(field(start, 0) == "ok", "HTTP client start");
+    auto client = cv_get(start, 1);
+    CvValue peer = cv_void();
+    bool answered = false, sent = false, received = false;
+    for (int i = 0; i < 5000 && !(sent && received); ++i) {
+        if (!received) {
+            auto response = call(CV_StdHttpPoll, {client});
+            if (field(response, 0) != "pending") {
+                require(field(response, 0) == "ok" && field(response, 1) == "201" &&
+                            field(response, 2) == std::string("\0\x7f\xff", 3),
+                        "binary response");
+                received = true;
+            }
+        }
+        if (peer.tag == CV_VOID) {
+            auto accepted = call(CV_StdHttpAccept, {listener});
+            if (field(accepted, 0) == "ok") peer = cv_get(accepted, 1);
+        }
+        if (peer.tag == CV_VOID || sent) continue;
+        auto request = call(CV_StdHttpPoll, {peer});
+        if (field(request, 0) == "pending") continue;
+        require(field(request, 0) == "ok", "HTTP request failed");
+        if (answered) {
+            sent = true;
+        } else {
+            require(field(request, 1) == "POST" && field(request, 2) == "/data" &&
+                        field(request, 3) == std::string("\0\x7f\xff", 3),
+                    "binary request");
+            auto reply = call(CV_StdHttpReply, {peer, cv_int(201), empty, body});
+            require(field(reply, 0) == "ok", "HTTP response failed");
+            answered = true;
+        }
+    }
+    require(sent && received && ctx.metrics.httpCompleted == 2, "HTTP did not complete");
+    call(CV_StdHttpClose, {listener});
+    auto closed = call(CV_StdHttpAccept, {listener});
+    require(field(closed, 0) == "error", "closed listener");
+    auto invalid = call(CV_StdHttpStart, {str("GET"), str("https://"), empty, body, str("")});
+    require(field(invalid, 0) == "error" && ctx.metrics.httpErrors == 2, "bad HTTP URL");
+}
 } // namespace
 int main(int argc, char** argv) {
     try {
@@ -778,6 +835,8 @@ int main(int argc, char** argv) {
             frames();
         else if (name == "gcprofile")
             gcProfile();
+        else if (name == "network")
+            networking();
         else if (name == "stdlib")
             stdlib();
         else

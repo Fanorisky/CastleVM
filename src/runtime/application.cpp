@@ -1,5 +1,6 @@
 #include "json.hpp"
 #include "values.hpp"
+#include "network.hpp"
 #include <charconv>
 #include <chrono>
 #include <cmath>
@@ -22,6 +23,7 @@ extern char** environ;
 
 namespace rook {
 struct ProcessState {
+    HeapObject* owner = nullptr;
     pid_t child = -1;
     int stdoutRead = -1, stderrRead = -1;
     bool reaped = false;
@@ -51,6 +53,13 @@ std::string rawString(const std::vector<uint8_t>& bytes) {
     return {reinterpret_cast<const char*>(bytes.data()), bytes.size()};
 }
 
+} // namespace
+void releaseProcesses(CvContext* ctx, HeapObject* task) {
+    if (ctx->processes)
+        std::erase_if(ctx->processes->running,
+                      [&](auto& entry) { return entry.second->owner == task; });
+}
+
 CvValue stringArray(CvContext* ctx, std::span<const std::string> values) {
     if (values.size() > size_t(std::numeric_limits<int>::max()))
         throw std::runtime_error("too many string values");
@@ -73,6 +82,7 @@ CvValue resultArray(CvContext* ctx, bool ok, std::string payload) {
     return stringArray(ctx, values);
 }
 
+namespace {
 class FileDescriptor {
     int value_ = -1;
 
@@ -274,6 +284,7 @@ CvValue startProcess(CvContext* ctx, const CvValue* args) {
         return resultArray(ctx, false, "cannot capture process output");
     }
 
+    process->owner = activeTask(ctx);
     process->child = child;
     process->stdoutRead = stdoutRead.release();
     process->stderrRead = stderrRead.release();
@@ -313,7 +324,7 @@ CvValue pollProcess(CvContext* ctx, const CvValue* args) {
                              {process.stderrRead, POLLIN | POLLHUP, 0}};
     int ready;
     do {
-        ready = ::poll(descriptors, 2, 1);
+        ready = ::poll(descriptors, 2, process.owner ? 0 : 1);
     } while (ready < 0 && errno == EINTR);
     if (ready < 0) {
         const auto message = "cannot poll process: " + std::string(std::strerror(errno));
@@ -342,8 +353,10 @@ CvValue pollProcess(CvContext* ctx, const CvValue* args) {
         }
         process.reaped = waited == process.child;
     }
-    if (!process.reaped || process.stdoutRead >= 0 || process.stderrRead >= 0)
+    if (!process.reaped || process.stdoutRead >= 0 || process.stderrRead >= 0) {
+        ctx->waitingForIO = true;
         return stringArray(ctx, std::array<std::string, 1>{"pending"});
+    }
 
     int64_t exitCode;
     if (WIFEXITED(process.status))

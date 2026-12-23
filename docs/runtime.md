@@ -87,3 +87,27 @@ After initialization, `Platform::resolve(name)` can provide a `CvNative` for an 
 The runtime passes `--renderer NAME` and `--render-stats` through to the provider in `Options::renderer` and `Options::renderStats`. The provider selects the backend and defines the diagnostics.
 
 A parent CMake project can supply the default factory for both the interpreter and native runtime by defining `CASTLEVM_PLATFORM_TARGET` and `CASTLEVM_PLATFORM_PACKAGE` before adding this project. The target must implement `rook::makePlatform` from [runtime.hpp](../include/rook/runtime.hpp) and export a matching installed package. [Castrel Engine](https://github.com/Fanorisky/CastrelEngine) provides the SDL3 and PNG implementation.
+
+## Async I/O in RBC 7
+
+The original RBC 7 IDs remain stable. New builtins are appended in
+`builtins.inc`. Rebuild the host before running programs compiled with
+the new HTTP and cancellation APIs. Earlier bytecode still loads.
+
+A context owns listeners, connections, resolver futures, and process handles.
+Only DNS resolution leaves the caller thread. A poll advances a bounded
+nonblocking socket operation and returns pending, a completed message, or an
+error. The embedded host uses the same scheduler as the native emitter.
+Use the same trust store configuration in both environments. TLS verifies
+the client connection against the requested hostname and a CA bundle selected
+by the application, SSL_CERT_FILE, or a system path. The server loads a PEM
+certificate chain and a matching unencrypted key. The TLS implementation
+is isolated behind `src/runtime/tls.hpp`.
+
+With `--profile`, the task report gives inclusive resume count and time,
+wall time spent awaiting children, cancellations, and the peak number of
+suspended frames. HTTP counts completed client requests and server replies
+separately and sums their wall times in milliseconds. The memory report
+counts managed allocations including reused slots, GC cycles, reclaimed
+objects, and total collection time. The existing per-function report includes
+the async source function in generated resume names.

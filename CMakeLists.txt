@@ -18,7 +18,9 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
 endif()
 
 add_library(castle_runtime STATIC
-    src/runtime/runtime.cpp src/runtime/application.cpp src/runtime/json.cpp)
+    src/runtime/runtime.cpp src/runtime/application.cpp src/runtime/json.cpp
+    src/runtime/socket.cpp src/runtime/tls.cpp src/runtime/http.cpp src/runtime/network.cpp)
+include(cmake/Network.cmake)
 add_library(CastleVM::castle_runtime ALIAS castle_runtime)
 target_compile_features(castle_runtime PUBLIC cxx_std_20)
 target_include_directories(castle_runtime PUBLIC
