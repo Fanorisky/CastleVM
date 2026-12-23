@@ -39,9 +39,6 @@ jobs:
           ctest --test-dir build --output-on-failure -j 2
   windows:
     runs-on: windows-latest
-    defaults:
-      run:
-        shell: msys2 {0}
     steps:
       - run: git config --global core.autocrlf input
       - uses: actions/checkout@v4
@@ -51,4 +48,5 @@ jobs:
           update: true
           install: mingw-w64-x86_64-gcc mingw-w64-x86_64-cmake mingw-w64-x86_64-ninja git
       - name: Compile and test on Windows with MinGW-w64
+        shell: msys2 {0}
         run: bash .github/windows.sh
