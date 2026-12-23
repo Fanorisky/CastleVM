@@ -74,3 +74,13 @@ Create source and Linux SDK archives with `tools/package.sh build dist` from a R
 CastleVM is licensed under the [MIT license](LICENSE).
 
 See [SECURITY.md](SECURITY.md) for vulnerability reporting guidance.
+
+### macOS and Windows
+
+On macOS use Homebrew GCC and Ninja. On Windows use a 64-bit Cygwin
+environment with gcc-g++, CMake and Ninja. Run the same configure, build and
+test commands in that shell. Windows binaries depend on the Cygwin runtime.
+The CI workflow shows the complete toolchain setup for each OS.
+
+The static runtime includes [Mbed TLS and llhttp](cmake/vendor/README.md).
+No download is required by CMake.

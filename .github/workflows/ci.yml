@@ -25,3 +25,30 @@ jobs:
           -DCMAKE_BUILD_TYPE=${{ matrix.config }} -DCASTLEVM_SANITIZE=${{ matrix.sanitize }}
       - run: cmake --build build -j 2
       - run: ctest --test-dir build --output-on-failure -j 2
+  macos:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - run: brew install gcc ninja
+      - name: Compile and test with Homebrew GCC
+        run: |
+          gcc=$(ls "$(brew --prefix gcc)"/bin/gcc-[0-9]* | head -1)
+          export CC="$gcc" CXX="${gcc%gcc-*}g++-${gcc##*-}"
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build build -j 3
+          ctest --test-dir build --output-on-failure -j 2
+  windows:
+    runs-on: windows-latest
+    steps:
+      - run: git config --global core.autocrlf input
+      - uses: actions/checkout@v4
+      - uses: cygwin/cygwin-install-action@v7
+        with:
+          packages: gcc-g++ cmake ninja git python3 openssl ca-certificates curl
+      - name: Compile and test on Windows with Cygwin
+        shell: C:\cygwin64\bin\bash.exe --noprofile --norc -eo pipefail {0}
+        run: |
+          export PATH=/usr/bin:/bin
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build build -j 3
+          ctest --test-dir build --output-on-failure -j 2

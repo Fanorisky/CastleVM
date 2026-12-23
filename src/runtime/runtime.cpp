@@ -1,5 +1,6 @@
 #include "values.hpp"
 #include "network.hpp"
+#include "rook/host.hpp"
 #include <thread>
 #include <algorithm>
 #include <charconv>
@@ -553,7 +554,7 @@ int cv_start(int argc, char** argv, const CvModule* m, CvCode main, CvSetup setu
     ctx.module = *m;
     try {
         std::error_code ec;
-        auto path = fs::read_symlink("/proc/self/exe", ec);
+        auto path = host::executablePath(ec);
         ctx.options.assets = defaultAssets(ec ? fs::path(argv[0]) : path);
         parseOptions(ctx.options, {argv + 1, argv + argc});
         setup(&ctx);
