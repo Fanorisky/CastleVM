@@ -39,7 +39,8 @@ endif()
 
 add_library(plugin_probe MODULE plugin.c)
 target_include_directories(plugin_probe PRIVATE ../include)
-add_executable(plugin_tests plugins.cpp plugin.c)
+add_executable(plugin_tests plugins.cpp plugin.c plugin_layout.c)
+target_compile_features(plugin_tests PRIVATE c_std_11)
 target_link_libraries(plugin_tests PRIVATE CastleVM::castle)
 target_compile_definitions(plugin_tests PRIVATE ROOK_PLUGIN_STATIC)
 add_test(NAME native_plugins COMMAND plugin_tests $<TARGET_FILE:plugin_probe>

@@ -1,10 +1,12 @@
 # Changelog
 
-## Unreleased
+## Plugin SDK 1.0.0
 
-- Add the native plugin ABI candidate and standalone C SDK, checked typed
+- Publish the native plugin ABI 1.0 and standalone C SDK, checked typed
   resources, per-run state and static or trusted dynamic registration.
   RBC 7 keeps its existing wire format.
+- Add plugin-aware entry points for the C embedding API and keep the original
+  `CvHost` layout. Validate native arguments through garbage collection.
 
 ## 1.1.0
 

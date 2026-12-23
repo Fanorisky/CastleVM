@@ -4,7 +4,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-/* ABI 1.0 candidate. Keep the compiler, SDK and target ABI in sync. */
+/* Stable ABI 1.0. Compile separately for each platform's default C ABI. */
 #define ROOK_PLUGIN_ABI_MAJOR 1u
 #define ROOK_PLUGIN_ABI_MINOR 0u
 #define ROOK_PLUGIN_ENTRY_SYMBOL_V1 "rook_plugin_descriptor_v1"

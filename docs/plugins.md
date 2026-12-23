@@ -1,6 +1,6 @@
 # Rook native plugin SDK
 
-This is the 1.0 release candidate. The C ABI is under review until the platform and consumer tests pass. SDK package versions are independent of the compiler, engine and RBC 7. This SDK contains no runtime library. A plugin only needs `include/rook/plugin.h` and a C11 or C++ compiler. Use `find_package(RookPlugin CONFIG REQUIRED)` and link the interface target `RookPlugin::Headers` or add the include directory directly.
+Plugin SDK 1.0.0 publishes the stable C ABI 1.0. SDK package versions are independent of the compiler, engine and RBC 7. A plugin only needs `include/rook/plugin.h` and a C11 or C++ compiler. Use `find_package(RookPlugin CONFIG REQUIRED)` and link the interface target `RookPlugin::Headers` or add the include directory directly. The runtime supplies the host table at initialization.
 
 ## Entry and registration
 
@@ -58,4 +58,12 @@ Use `close(context, token)` for deterministic release. Return values are 0 on su
 
 ## Compatibility
 
-Require equal major versions and a host minor at least as new as the required minor. Check `struct_size` before accessing optional host fields. Append-only extensions may grow the host table or descriptor tail. Function entries and value arrays have fixed strides for this major. Changing their layout, tag meanings or ownership rules requires a new major. ABI version fields identify the contract being tested. Release-candidate binaries should be rebuilt with the final SDK.
+Require equal major versions and a host minor at least as new as the required minor. Check `struct_size` before accessing optional host fields. Append-only extensions may grow the host table or descriptor tail. Function entries, dependency entries and value arrays have fixed strides for this major. Changing their layout, tag meanings or ownership rules requires a new major. A change to a component's own API requires a new component version. Declare required component versions in both the package and descriptor.
+
+The runtime accepts at most 256 components, 1024 exports and 256 dependencies per component, and 65536 live resources per instance. A component can transfer one newly owned resource per invocation. A failed transfer leaves the data with the caller. A successful transfer that does not reach the result is cleaned up by the host. Callbacks must not reenter native dispatch.
+
+### Compatibility checks
+
+The [layout test](https://github.com/Fanorisky/CastleVM/blob/plugin-sdk-v1.0.0/tests/plugin_layout.c) checks the public header in C and C++. On the tested targets a value has a 32-bit size, a 32-bit tag and a 16-byte payload at offset 8. The 64-bit host table and descriptor occupy 56 and 80 bytes respectively. On the tested 32-bit Android ARMv7 and WebAssembly targets the sizes are 32 and 44 bytes. Leave the platform's default structure packing in place.
+
+The 1.0 review used the independent [mathx](https://github.com/Fanorisky/rook-mathx), [SQLite](https://github.com/Fanorisky/rook-sqlite) and [Box2D](https://github.com/Fanorisky/rook-box2d) consumers. The desktop matrix covers Linux x86_64 with glibc, Windows x86_64 with Cygwin and macOS ARM64. Castrel exercised static registration in a Chromium WebGL2 session and in Android emulators with RBC and C11. ARM Android APKs ran under translation. This is emulator evidence only. Rebuild and validate on your target devices before shipping.
