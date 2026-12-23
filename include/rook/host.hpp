@@ -5,7 +5,7 @@
 #include <crt_externs.h>
 #include <mach-o/dyld.h>
 #else
-extern char** environ;
+#include <unistd.h>
 #endif
 
 namespace rook::host {
