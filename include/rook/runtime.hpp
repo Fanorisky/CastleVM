@@ -13,6 +13,12 @@ namespace rook {
 struct Platform;
 struct Network;
 struct ProcessRegistry;
+struct PluginRegistry;
+struct PluginSource {
+    std::string name, version;
+    fs::path library;
+    RookPluginEntryV1 entry = nullptr;
+};
 struct RuntimeMetrics {
     uint64_t allocations = 0, collections = 0, reclaimed = 0;
     uint64_t resumes = 0, awaits = 0, cancelled = 0, queuePeak = 0;
@@ -30,6 +36,8 @@ struct Options {
     std::string renderer = "auto";
     bool renderStats = false;
     std::vector<std::string> applicationArgs;
+    bool trustPlugins = false;
+    std::vector<PluginSource> plugins;
 };
 fs::path defaultAssets(const fs::path& binary);
 void parseOptions(Options&, const std::vector<std::string>& args);
@@ -106,6 +114,7 @@ struct Platform {
     // An initialized platform can provide named extensions to bytecode.
     // Explicit bindings registered by the host always take precedence.
     virtual CvNative resolve(std::string_view) { return nullptr; }
+    virtual const void* capability(std::string_view, uint32_t) { return nullptr; }
     virtual void finish() = 0;
 };
 std::unique_ptr<Platform> makePlatform(const Options& opts);
@@ -137,6 +146,8 @@ struct CvContext {
     size_t threshold = 256, slots = 0;
     size_t stringBytes = 0;
     bool inNative = false;
+    std::map<std::string, std::string> pluginRequirements;
+    std::shared_ptr<rook::PluginRegistry> plugins;
     bool stackFits(size_t frames, size_t registers) const {
         return frames <= 256 && stack.size() <= 256 - frames && registers <= 4194304 &&
                slots <= 4194304 - registers;

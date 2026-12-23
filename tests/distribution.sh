@@ -34,3 +34,13 @@ if ldd bin/castlevm build/castle_host | grep -Ei 'lib(SDL|png)'; then
     echo "The standalone VM and C host must not depend on a graphics library" >&2
     exit 1
 fi
+"$root/tools/plugin-sdk.sh" "$temp/plugin sdk"
+cd "$temp/plugin sdk"
+sha256sum --check *.sha256
+tar -xzf *.tar.gz
+cd rook-plugin-sdk-*/
+cmp include/rook/plugin.h "$root/include/rook/plugin.h"
+test -s README.md
+test -s lib/cmake/RookPlugin/RookPluginConfig.cmake
+cc -std=c11 -Werror -Wall -Iinclude -fPIC -shared "$root/tests/plugin.c" -o "$temp/test.so"
+"$build/tests/plugin_tests" "$temp/test.so"

@@ -1,5 +1,7 @@
 #include "rook/vm.hpp"
 #include "../runtime/values.hpp"
+#include "../runtime/plugin.hpp"
+#include "rook/plugin_contract.hpp"
 #include <algorithm>
 #include <bit>
 #include <iostream>
@@ -78,6 +80,9 @@ VM::VM(Program program, Options opts) : p(std::move(program)) {
     verify(p);
     if (opts.headless && !opts.frames) opts.frames = 1;
     ctx.options = std::move(opts);
+    for (const auto& fn : p.externals)
+        if (fn.name.starts_with(plugin::prefix))
+            cv_plugin_require(&ctx, fn.name.c_str(), plugin::signature(fn).c_str());
     if (ctx.options.debug) debugger = std::make_unique<Debugger>();
     refreshMetadata();
 }
@@ -179,7 +184,13 @@ void VM::reloadAtFrame() {
     }
 }
 int VM::run() {
+    if (ctx.plugins) throw std::runtime_error("cannot reenter a running plugin VM");
+    struct Shutdown {
+        CvContext& ctx;
+        ~Shutdown() { detail::stopPlugins(ctx); }
+    } shutdown{ctx};
     try {
+        detail::startPlugins(ctx);
         bool observed = debugger || ctx.options.limit || ctx.options.profile;
         CvValue result = observed ? call<true>(p.entry, nullptr) : call<false>(p.entry, nullptr);
         ctx.finish();

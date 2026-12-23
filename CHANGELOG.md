@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Add the native plugin ABI candidate and standalone C SDK, checked typed
+  resources, per-run state and static or trusted dynamic registration.
+  RBC 7 keeps its existing wire format.
+
 ## 1.1.0
 
 - Add nonblocking HTTP/1.1 client and server operations with a pinned mbedTLS backend, bounded message parsing, hostname verification and context-owned handles.

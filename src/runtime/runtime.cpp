@@ -1,5 +1,7 @@
 #include "values.hpp"
 #include "network.hpp"
+#include "plugin.hpp"
+#include "rook/plugin_contract.hpp"
 #include "rook/host.hpp"
 #include <thread>
 #include <algorithm>
@@ -40,6 +42,7 @@ CvTag tagFor(const std::string& type) {
     if (type == "Bool") return CV_BOOL;
     if (type == "String") return CV_STRING;
     if (type == "Bytes") return CV_BYTES;
+    if (plugin::handle(type)) return CV_HANDLE;
     return arrayType(type) ? CV_ARRAY : CV_OBJECT;
 }
 std::string display(const CvContext& ctx, CvValue v) {
@@ -61,6 +64,8 @@ std::string display(const CvContext& ctx, CvValue v) {
         return "<bytes=" + std::to_string(object(v).bytes.size()) + ">";
     case CV_ARRAY:
         return "[length=" + std::to_string(object(v).values.size()) + "]";
+    case CV_HANDLE:
+        return "<handle>";
     case CV_OBJECT:
         return "<"s + ctx.module.classes[object(v).cls].name + ">";
     default:
@@ -99,6 +104,10 @@ void parseOptions(Options& o, const std::vector<std::string>& args, bool allowDe
             o.debug = true;
         else if (flag == "--profile")
             o.profile = true;
+        else if (flag == "--trust-plugins")
+            o.trustPlugins = true;
+        else if (flag == "--plugin")
+            o.plugins.push_back({{}, {}, fs::absolute(arg())});
         else if (flag == "--renderer")
             o.renderer = arg();
         else if (flag == "--render-stats")
@@ -190,6 +199,7 @@ void CvContext::collect() {
     // Sweep each weak registry once, while all marks are still readable.
     if (processes) detail::releaseProcesses(this, nullptr);
     if (network) detail::releaseHttp(this, nullptr);
+    if (plugins) detail::collectPlugins(*this);
     auto expired = [](const auto& item) { return item.first && !item.first->marked; };
     if (!suspended.empty()) std::erase_if(suspended, expired);
     if (!awaiting.empty()) std::erase_if(awaiting, expired);
@@ -427,6 +437,7 @@ CvValue cv_equal(CvValue a, CvValue b) {
         return cv_bool(object(a).bytes == object(b).bytes);
     case CV_ARRAY:
     case CV_OBJECT:
+    case CV_HANDLE:
         return cv_bool(a.obj == b.obj);
     default:
         return cv_bool(a.i == b.i);
@@ -454,6 +465,11 @@ CvValue cv_external(CvContext* c, const char* name, CvTag result, const CvValue*
     }
     if (it == c->bindings.end()) throw std::runtime_error("unbound native function: "s + name);
     auto binding = it->second;
+    // Plugin results allocate inside the borrowed-value scope. Collect at the
+    // call boundary while all argument registers are still live.
+    if (c->plugins && !c->inNative && c->heap.size() >= c->threshold &&
+        std::string_view(name).starts_with(plugin::prefix))
+        c->collect();
     struct Restore {
         CvContext* ctx;
         bool previous;
@@ -583,6 +599,7 @@ int cv_start(int argc, char** argv, const CvModule* m, CvCode main, CvSetup setu
         ctx.options.assets = defaultAssets(ec ? fs::path(argv[0]) : path);
         parseOptions(ctx.options, {argv + 1, argv + argc});
         setup(&ctx);
+        detail::startPlugins(ctx);
         auto result = main(&ctx, nullptr);
         ctx.finish();
         return result.tag == CV_INT ? int(result.i) : 0;

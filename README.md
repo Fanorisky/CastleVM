@@ -84,3 +84,7 @@ Create source and Linux SDK archives with `tools/package.sh build dist` from a R
 CastleVM is licensed under the [MIT license](LICENSE).
 
 See [SECURITY.md](SECURITY.md) for vulnerability reporting guidance.
+
+## Native plugins
+
+[Plugin SDK and lifetime contract](docs/plugins.md) covers the C ABI shared by the bytecode interpreter and generated C11 programs. Run `tools/plugin-sdk.sh dist` to package the header-only SDK.
