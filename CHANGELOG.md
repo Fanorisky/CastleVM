@@ -1,16 +1,14 @@
 # Changelog
 
-## Unreleased
+## 1.1.0
 
-### Async networking and profiling
-
-- Added nonblocking HTTP/1.1 client and server operations with a pinned mbedTLS backend, bounded message parsing, hostname verification and context-owned handles.
-- Added task cancellation cleanup, cooperative process polling, async traces, and aggregate task, I/O and GC metrics. New builtins extend RBC 7 without renumbering the existing IDs.
-
+- Add nonblocking HTTP/1.1 client and server operations with a pinned mbedTLS backend, bounded message parsing, hostname verification and context-owned handles.
+- Add task cancellation cleanup, cooperative process polling, async traces, and aggregate task, I/O and GC metrics. New builtins extend RBC 7 without renumbering the existing IDs.
+- Release abandoned HTTP listeners during garbage collection and clean up handles that cannot be returned to the caller.
+- Build and test on Linux, macOS with Homebrew GCC, and Windows with Cygwin.
 - Provide shared application builtins for JSON, UTF-8 text files, paths, environment variables, arguments, and clocks.
-
-- Add verified binary32 arithmetic and the `CV_FLOAT32` host value. The writer emits RBC 5 and the loader accepts RBC 1 through 5.
-- Add managed `Bytes`, binary file APIs, UTF-8 conversion, and direct process execution. The writer emits RBC 6 and the loader accepts RBC 1 through 6.
+- Add verified binary32 arithmetic and the `CV_FLOAT32` host value.
+- Add managed `Bytes`, binary file APIs, UTF-8 conversion, and direct process execution.
 - Add nonblocking process start and poll operations. The writer emits RBC 7 and the loader accepts RBC 1 through 7.
 - Reuse small register blocks and reclaimed object storage within each VM.
 - Specialize instruction dispatch and verified copy operations while keeping profiling, debugging and instruction budgets precise.

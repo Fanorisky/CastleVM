@@ -187,10 +187,14 @@ void CvContext::collect() {
         for (auto v : o->values)
             mark(v);
     }
+    // Sweep each weak registry once, while all marks are still readable.
+    if (processes) detail::releaseProcesses(this, nullptr);
+    if (network) detail::releaseHttp(this, nullptr);
+    auto expired = [](const auto& item) { return item.first && !item.first->marked; };
+    if (!suspended.empty()) std::erase_if(suspended, expired);
+    if (!awaiting.empty()) std::erase_if(awaiting, expired);
     std::erase_if(heap, [&](auto& ptr) {
         if (ptr->marked) return false;
-        if (ptr->cls >= 0 && (options.profile || processes || network))
-            detail::releaseTask(this, ptr.get());
         // Keep small backing stores for subsequent values, with no outgoing
         // references, class metadata, string contents or oversized capacity.
         if (spareCount < spareObjects.size() && ptr->values.capacity() <= 16 &&

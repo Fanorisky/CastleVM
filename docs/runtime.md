@@ -13,8 +13,8 @@ A `rook::Program` contains typed registers, bytecode, and the metadata needed fo
 | RBC 3 | Yes | No | `Extend` preserves object identity during derived construction |
 | RBC 4 | Yes | No | Binary32 literals, conversions, arithmetic, and comparisons |
 | RBC 5 | Yes | No | Application standard-library builtins |
-| RBC 6 | Yes | Yes | Managed Bytes values and process/file byte APIs |
-| RBC 7 | Yes | Yes | Nonblocking child process start and polling |
+| RBC 6 | Yes | No | Managed Bytes values and process/file byte APIs |
+| RBC 7 | Yes | Yes | Task operations, nonblocking process and HTTP I/O, and TLS |
 
 `rook::load` verifies the input and records the file version in `Program::inputVersion`. The disassembler shows that version. Saving a loaded program writes the latest format and keeps its instructions.
 
@@ -65,7 +65,7 @@ A closure holds its captured bindings in an object. Mutable captures use shared 
 
 Pass application arguments after the standalone `--` separator to the CLI or a generated native executable. The runtime preserves all following strings in `Options::applicationArgs`, including strings that resemble runtime flags. C++ hosts can populate the same field directly.
 
-Application builtins run with the host process's filesystem and environment permissions, and file paths resolve from its working directory. `process.run` launches the requested executable without a shell, inherits the current working directory and environment, blocks until exit, and captures stdout and stderr as byte strings. A process terminated by a signal is reported as `128 + signal number`. Run trusted bytecode.
+Application builtins run with the host process's filesystem and environment permissions, and file paths resolve from its working directory. In Rook 2.0, `process.run` returns a lazy task. Its first resume launches the executable without a shell. The child inherits the current working directory and environment. Polling captures stdout and stderr as bytes. Use `process.runBlocking` to drive the task to completion in synchronous code. A process terminated by a signal is reported as `128 + signal number`. Run trusted bytecode.
 
 ## C and C++ hosts
 
@@ -103,6 +103,14 @@ the client connection against the requested hostname and a CA bundle selected
 by the application, SSL_CERT_FILE, or a system path. The server loads a PEM
 certificate chain and a matching unencrypted key. The TLS implementation
 is isolated behind `src/runtime/tls.hpp`.
+
+Call `server.close()` to release a listener and its connections immediately.
+If the last managed reference to the listener handle disappears, the next
+collection also closes it, even before the first accept. Cancelling a serving
+task closes the listener and cancels pending handlers. Cancelling a process
+task terminates and reaps its child. The collector also releases I/O owned
+by unreachable tasks. A host that retains a handle across allocations must
+keep it in a live VM register or a managed object reachable from one.
 
 With `--profile`, the task report gives inclusive resume count and time,
 wall time spent awaiting children, cancellations, and the peak number of

@@ -11,6 +11,8 @@ using Clock = std::chrono::steady_clock;
 struct Listener {
     Socket socket;
     std::shared_ptr<Credentials> credentials;
+    // Track the returned String weakly, including before the first accept.
+    HeapObject* handle = nullptr;
     HeapObject* owner = nullptr;
 };
 struct Connection {
@@ -90,10 +92,20 @@ namespace detail {
 void releaseHttp(CvContext* ctx, HeapObject* task) {
     if (!ctx->network) return;
     auto& io = *ctx->network;
-    std::erase_if(io.listeners, [&](auto& entry) { return entry.second.owner == task; });
-    std::erase_if(io.connections, [&](auto& entry) {
-        auto& c = *entry.second;
-        return c.owner == task || (!c.listener.empty() && !io.listeners.contains(c.listener));
+    if (task) {
+        std::erase_if(io.listeners, [&](const auto& entry) { return entry.second.owner == task; });
+    } else {
+        for (auto& [id, server] : io.listeners)
+            if (server.owner && !server.owner->marked) server.owner = nullptr;
+        std::erase_if(io.listeners, [](const auto& entry) {
+            const auto* handle = entry.second.handle;
+            return handle && !handle->marked;
+        });
+    }
+    std::erase_if(io.connections, [&](const auto& entry) {
+        const auto& c = *entry.second;
+        const bool abandoned = task ? c.owner == task : c.owner && !c.owner->marked;
+        return abandoned || (!c.listener.empty() && !io.listeners.contains(c.listener));
     });
 }
 
@@ -154,8 +166,9 @@ net::Strings perform(CvContext* ctx, CvBuiltin op, const CvValue* args) {
                 conn->tls = net::Tls::open(conn->socket, server.credentials, "");
         }
         auto handle = io.handle();
+        net::Strings result{"ok", handle};
         io.connections.emplace(handle, std::move(conn));
-        return {"ok", handle};
+        return result;
     }
     auto it = io.connections.find(id);
     if (it == io.connections.end()) throw std::runtime_error("connection closed");
@@ -198,8 +211,23 @@ CvValue httpBuiltin(CvContext* ctx, CvBuiltin op, const CvValue* args) {
         if (ctx->options.profile) ++ctx->metrics.httpErrors;
         return resultArray(ctx, false, std::string("HTTP: ") + e.what());
     }
-    if (result[0] == "pending") ctx->waitingForIO = true;
-    return stringArray(ctx, result);
+    if (result[0] == "pending") {
+        ctx->waitingForIO = true;
+        return stringArray(ctx, result);
+    }
+    if (op != CV_StdHttpListen && op != CV_StdHttpStart && op != CV_StdHttpAccept)
+        return stringArray(ctx, result);
+    // stringArray may collect before allocating the returned handle. Publish
+    // the weak reference afterwards and close any handle we cannot return.
+    try {
+        auto reply = stringArray(ctx, result);
+        if (op == CV_StdHttpListen)
+            ctx->network->listeners.at(result[1]).handle = &object(item(reply, 1));
+        return reply;
+    } catch (...) {
+        ctx->network->close(result[1]);
+        throw;
+    }
 }
 } // namespace detail
 } // namespace rook

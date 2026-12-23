@@ -18,6 +18,8 @@ else
     tar --exclude=out --exclude='*.rbc' -cf - "${files[@]}" | tar -C "$tmp/$name" -xf -
 fi
 cp -R "$tmp/$name"/{examples,docs,src,tests,CHANGELOG.md,LICENSE,SECURITY.md} "$tmp/$sdk/"
+mkdir -p "$tmp/$sdk/cmake/vendor"
+cp cmake/vendor/README.md "$tmp/$sdk/cmake/vendor/"
 cp README.md "$tmp/$sdk/BUILD.md"
 cat > "$tmp/$sdk/README.md" <<'DOC'
 # CastleVM for Linux

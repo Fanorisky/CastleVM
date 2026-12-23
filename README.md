@@ -18,6 +18,16 @@ build/castlevm build/hello.rbc
 
 The last command prints `Hello from CastleVM!`. To execute the same file inside a C application, run `build/examples/castle_host build/hello.rbc`.
 
+The static runtime includes [Mbed TLS and llhttp](cmake/vendor/README.md).
+CMake verifies both source archives and builds offline.
+
+### macOS and Windows
+
+On macOS use Homebrew GCC and Ninja. On Windows use a 64-bit Cygwin
+environment with gcc-g++, CMake and Ninja. Run the same configure, build and
+test commands in that shell. Windows binaries depend on the Cygwin runtime.
+The CI workflow shows the complete toolchain setup for each OS.
+
 ## Run bytecode
 
 | Command | Purpose |
@@ -30,7 +40,7 @@ The last command prints `Hello from CastleVM!`. To execute the same file inside 
 
 The loader accepts RBC 1 through 7. The writer emits RBC 7. A successful run returns the integer result of `main`, or zero for a `Void` entry point. Use trusted programs and bindings. A verified program can still consume memory and call native code.
 
-RBC 6 adds managed `Bytes` values for binary files and process output. RBC 7 adds asynchronous process start and polling builtins. Executing child processes or accessing files uses the host process's permissions.
+RBC 6 adds managed `Bytes` values for binary files and process output. RBC 7 adds cooperative tasks, asynchronous process polling and HTTP/HTTPS client and server operations. Executing child processes or accessing files uses the host process's permissions.
 
 ## Embed the VM
 
@@ -46,7 +56,7 @@ build/host/castle_host build/hello.rbc
 For an existing CMake application, enable C++ in the project and link the exported target.
 
 ```cmake
-find_package(CastleVM 1.0 CONFIG REQUIRED)
+find_package(CastleVM 1.1 CONFIG REQUIRED)
 target_link_libraries(my_host PRIVATE CastleVM::castle)
 ```
 
@@ -74,13 +84,3 @@ Create source and Linux SDK archives with `tools/package.sh build dist` from a R
 CastleVM is licensed under the [MIT license](LICENSE).
 
 See [SECURITY.md](SECURITY.md) for vulnerability reporting guidance.
-
-### macOS and Windows
-
-On macOS use Homebrew GCC and Ninja. On Windows use a 64-bit Cygwin
-environment with gcc-g++, CMake and Ninja. Run the same configure, build and
-test commands in that shell. Windows binaries depend on the Cygwin runtime.
-The CI workflow shows the complete toolchain setup for each OS.
-
-The static runtime includes [Mbed TLS and llhttp](cmake/vendor/README.md).
-No download is required by CMake.
