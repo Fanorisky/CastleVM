@@ -43,4 +43,4 @@ cmp include/rook/plugin.h "$root/include/rook/plugin.h"
 test -s README.md
 test -s lib/cmake/RookPlugin/RookPluginConfig.cmake
 cc -std=c11 -Werror -Wall -Iinclude -fPIC -shared "$root/tests/plugin.c" -o "$temp/test.so"
-"$build/tests/plugin_tests" "$temp/test.so"
+"$build/tests/plugin_tests" "$temp/test.so" "$temp/test.rbc"

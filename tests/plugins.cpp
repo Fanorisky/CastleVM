@@ -1,7 +1,9 @@
 #include "../src/runtime/plugin.hpp"
 #include "../src/runtime/values.hpp"
+#include "rook/embed.h"
 #include "rook/vm.hpp"
 #include <cstring>
+#include <fstream>
 #include <iostream>
 #include <sstream>
 #include <thread>
@@ -69,6 +71,46 @@ void linkage(const char* path) {
     p = program();
     p.externals[0].name = "$plugin.x.#";
     reject([&] { verify(p); }, "invalid plugin name");
+}
+void embedding(const char* path, const char* bytecode) {
+    std::ostringstream output;
+    save(program(), output);
+    auto bytes = output.str();
+    {
+        std::ofstream out(bytecode, std::ios::binary);
+        out << bytes;
+        check(bool(out), "failed to write embedding test input");
+    }
+    CvPluginSourceV1 source{"probe", "1.0.0", nullptr, rook_plugin_probe_v1};
+    CvPluginsV1 plugins{sizeof(CvPluginsV1), 0, 1, &source};
+    CvHost host{};
+    int status = -1;
+    char error[256];
+    auto run = [&] {
+        return cv_run_bytes_with_plugins(bytes.data(), bytes.size(), &host, &plugins, &status,
+                                         error, sizeof(error));
+    };
+    check(!run() && status == 42 && !*error, "C host static registration");
+    --plugins.struct_size;
+    check(run() && !status && std::strstr(error, "host plugin table"), "short C host table");
+    ++plugins.struct_size;
+    source.entry = nullptr;
+    source.library = path;
+    check(run() && !status && std::strstr(error, "--trust-plugins"), "C host trust");
+    plugins.trust_libraries = 1;
+    check(!run() && status == 42 && !*error, "C host dynamic registration");
+    check(!cv_run_file_with_plugins(bytecode, &host, &plugins, &status, error, sizeof(error)) &&
+              status == 42 && !*error,
+          "C host file registration");
+    source.name = nullptr;
+    check(run() && !status && std::strstr(error, "identity"), "C host missing identity");
+    source.name = "probe";
+    source.library = "relative";
+    check(run() && !status && std::strstr(error, "absolute"), "C host implicit library search");
+    source.library = path;
+    source.entry = rook_plugin_probe_v1;
+    check(run() && !status && std::strstr(error, "one static or dynamic"), "ambiguous source");
+    fs::remove(bytecode);
 }
 std::string history;
 uint64_t last = 0;
@@ -178,6 +220,9 @@ void lifecycle() {
     desc.abi_major++;
     reject(start, "unsupported plugin ABI");
     desc.abi_major--;
+    desc.abi_minor++;
+    reject(start, "unsupported plugin ABI");
+    desc.abi_minor--;
     --desc.struct_size;
     reject(start, "descriptor size");
     ++desc.struct_size;
@@ -212,11 +257,16 @@ void lifecycle() {
     };
     reject([&] { call("throws", CV_VOID); }, "threw across");
     reject([&] { call("bad", CV_STRING); }, "invalid or oversized");
+    ctx.inNative = true;
+    reject([&] { call("make", CV_HANDLE); }, "cannot reenter");
+    ctx.inNative = false;
     reject([&] { call("orphan", CV_HANDLE); }, "status -3");
     check(freed == 1 && !ctx.inNative, "callback rollback");
     auto text = detail::stringValue(&ctx, std::string("A\0B", 3));
+    ctx.threshold = 0;
     check(display(ctx, call("echo", CV_STRING, &text)) == std::string("A\0B", 3), "embedded NUL");
     auto first = call("make", CV_HANDLE);
+    ctx.threshold = 0;
     check(call("close", CV_INT, &first).i == 0 && wrongThreadRejected,
           "resource close/thread affinity");
     reject([&] { call("close", CV_INT, &first); }, "closed");
@@ -245,7 +295,8 @@ void lifecycle() {
     detail::stopPlugins(ctx);
     check(freed == 5 && ctx.bindings.empty(), "shutdown release");
     start();
-    for (int i = 0; i < 1024; ++i) call("make", CV_HANDLE);
+    for (int i = 0; i < 1024; ++i)
+        call("make", CV_HANDLE);
     check(freed > 750 && ctx.heap.size() <= 256, "plugin-only loop must still trigger GC");
     detail::stopPlugins(ctx);
     check(freed == 1029, "collection with repeated heap cell reuse");
@@ -264,8 +315,9 @@ void lifecycle() {
 } // namespace
 int main(int argc, char** argv) {
     try {
-        if (argc != 2) return 2;
+        if (argc != 3) return 2;
         linkage(argv[1]);
+        embedding(argv[1], argv[2]);
         lifecycle();
         return 0;
     } catch (const std::exception& e) {

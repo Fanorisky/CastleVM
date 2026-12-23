@@ -66,7 +66,7 @@ struct Library {
         if (handle) dlclose(handle);
 #endif
     }
-    RookPluginEntryV1 load(const fs::path& path) {
+    static void validate(const fs::path& path) {
 #if defined(__EMSCRIPTEN__) || defined(__ANDROID__)
         (void)path;
         throw std::runtime_error("this target requires statically linked plugins");
@@ -74,6 +74,13 @@ struct Library {
         if (!path.is_absolute() || !fs::is_regular_file(fs::symlink_status(path)) ||
             path.string().find('\0') != std::string::npos)
             throw std::runtime_error("expected an absolute regular plugin file: " + path.string());
+#endif
+    }
+    RookPluginEntryV1 load(const fs::path& path) {
+        validate(path);
+#if defined(__EMSCRIPTEN__) || defined(__ANDROID__)
+        return nullptr;
+#else
         handle = dlopen(fs::canonical(path).c_str(), RTLD_NOW | RTLD_LOCAL);
         if (!handle)
             throw std::runtime_error("cannot load plugin " + path.string() + ": " + dlerror());
@@ -381,6 +388,9 @@ CvValue Export::invoke(CvContext* ctx, const CvValue* args, int count, void* use
     std::array<RookPluginValueV1, ROOK_PLUGIN_MAX_ARGS> values;
     for (int i = 0; i < count; ++i)
         values[i] = encode(instance, args[i], fn.params[i]);
+    // A C host may pass a temporary outside the VM register file. Trace it
+    // only after checking handle ownership and before calling the plugin.
+    if (ctx->heap.size() >= ctx->threshold) ctx->collect(args, size_t(count));
     RookPluginValueV1 result{};
     result.struct_size = sizeof(result);
     RookPluginErrorV1 error{};
@@ -443,6 +453,11 @@ void detail::startPlugins(CvContext& ctx) {
             throw std::runtime_error("native library loading requires --trust-plugins");
         if (bool(src.entry) == !src.library.empty())
             throw std::runtime_error("expected one static or dynamic plugin source");
+        if (!src.name.empty() && !plugin::identifier(src.name))
+            throw std::runtime_error("invalid host plugin name");
+        if (!src.version.empty() && version(src.version.c_str()) != src.version)
+            throw std::runtime_error("invalid host plugin version");
+        if (!src.entry) Library::validate(src.library);
     }
     auto plugins = std::make_shared<PluginRegistry>();
     for (auto& src : sources) {

@@ -42,4 +42,5 @@ target_include_directories(plugin_probe PRIVATE ../include)
 add_executable(plugin_tests plugins.cpp plugin.c)
 target_link_libraries(plugin_tests PRIVATE CastleVM::castle)
 target_compile_definitions(plugin_tests PRIVATE ROOK_PLUGIN_STATIC)
-add_test(NAME native_plugins COMMAND plugin_tests $<TARGET_FILE:plugin_probe>)
+add_test(NAME native_plugins COMMAND plugin_tests $<TARGET_FILE:plugin_probe>
+    "${CMAKE_CURRENT_BINARY_DIR}/plugin-host.rbc")

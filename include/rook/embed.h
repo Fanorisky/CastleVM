@@ -28,6 +28,28 @@ int cv_run_file(const char* file, const CvHost* host, int* result, char* error, 
 int cv_run_bytes(const void* bytes, size_t length, const CvHost* host, int* result, char* error,
                  size_t capacity);
 
+/* Plugin-aware entry points keep the original CvHost ABI intact. Each source
+   must specify an expected identity and exactly one static entry or absolute
+   library path. Dynamic libraries require trust_libraries == 1. */
+typedef struct {
+    const char* name;
+    const char* version;
+    const char* library;
+    RookPluginEntryV1 entry;
+} CvPluginSourceV1;
+
+typedef struct {
+    uint32_t struct_size;
+    uint32_t trust_libraries;
+    uint32_t count;
+    const CvPluginSourceV1* sources;
+} CvPluginsV1;
+
+int cv_run_file_with_plugins(const char* file, const CvHost* host, const CvPluginsV1* plugins,
+                             int* result, char* error, size_t capacity);
+int cv_run_bytes_with_plugins(const void* bytes, size_t length, const CvHost* host,
+                              const CvPluginsV1* plugins, int* result, char* error, size_t capacity);
+
 #ifdef __cplusplus
 }
 #endif
