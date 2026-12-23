@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <future>
 #include <memory>
 #include <string>
@@ -12,8 +13,8 @@ std::future<Addresses> resolve(std::string host, int port);
 
 // All socket operations are nonblocking. A negative byte count means try again.
 class Socket {
-    int fd = -1;
-    void configure(int descriptor);
+    std::intptr_t fd = -1;
+    void configure(std::intptr_t descriptor);
 
   public:
     Socket() = default;

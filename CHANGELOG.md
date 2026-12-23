@@ -8,12 +8,16 @@
 - Add plugin-aware entry points for the C embedding API and keep the original
   `CvHost` layout. Validate native arguments through garbage collection.
 
+## Unreleased
+
+- Count `String.length` and `substring` in Unicode scalar values.
+
 ## 1.1.0
 
 - Add nonblocking HTTP/1.1 client and server operations with a pinned mbedTLS backend, bounded message parsing, hostname verification and context-owned handles.
 - Add task cancellation cleanup, cooperative process polling, async traces, and aggregate task, I/O and GC metrics. New builtins extend RBC 7 without renumbering the existing IDs.
 - Release abandoned HTTP listeners during garbage collection and clean up handles that cannot be returned to the caller.
-- Build and test on Linux, macOS with Homebrew GCC, and Windows with Cygwin.
+- Build and test on Linux, macOS with Homebrew GCC, and Windows with MinGW-w64.
 - Provide shared application builtins for JSON, UTF-8 text files, paths, environment variables, arguments, and clocks.
 - Add verified binary32 arithmetic and the `CV_FLOAT32` host value.
 - Add managed `Bytes`, binary file APIs, UTF-8 conversion, and direct process execution.

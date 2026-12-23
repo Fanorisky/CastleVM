@@ -23,10 +23,10 @@ CMake verifies both source archives and builds offline.
 
 ### macOS and Windows
 
-On macOS use Homebrew GCC and Ninja. On Windows use a 64-bit Cygwin
-environment with gcc-g++, CMake and Ninja. Run the same configure, build and
-test commands in that shell. Windows binaries depend on the Cygwin runtime.
-The CI workflow shows the complete toolchain setup for each OS.
+On macOS use Homebrew GCC and Ninja. On Windows use a 64-bit MinGW-w64
+environment with GCC, CMake and Ninja. Run the same configure, build and
+test commands in that shell. Windows binaries use the MinGW runtime and do
+not depend on Cygwin. The CI workflow shows the complete toolchain setup for each OS.
 
 ## Run bytecode
 

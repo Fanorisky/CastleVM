@@ -25,8 +25,11 @@ set_tests_properties(profile_gc_quiet PROPERTIES FIXTURES_REQUIRED gc_profile
 add_test(NAME cli_limit COMMAND castlevm "${sample}" --limit 2)
 set_tests_properties(cli_limit PROPERTIES FIXTURES_REQUIRED bytecode WILL_FAIL TRUE)
 
+add_executable(process_probe process_probe.c)
+target_compile_features(process_probe PRIVATE c_std_11)
 add_executable(castle_tests runtime.cpp)
 target_link_libraries(castle_tests PRIVATE CastleVM::castle)
+add_dependencies(castle_tests process_probe)
 foreach(test codec versions float32 host platform reload copy heap buffers frames gcprofile stdlib network listener handles)
     add_test(NAME runtime_${test} COMMAND castle_tests ${test})
 endforeach()
