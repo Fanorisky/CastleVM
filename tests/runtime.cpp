@@ -473,6 +473,27 @@ void pairs() {
     main.code[4] = {Op::Move, {0, 4, 9}, 7, 6, -1, 0, {}};
     reject([&] { VM(p).run(); }, "at main (example.rook:3:1)");
 }
+// A native callback that fails inside its own frame keeps the location it recorded.
+void nativeFrame() {
+    auto p = sample();
+    auto& main = p.functions[0];
+    main.regs = {{"Int", "x"}};
+    main.code = {{Op::External, {0, 3, 1}, 0, -1, -1, 0, {}}, {Op::Return, {}, 0, -1, -1, 0, {}}};
+    p.externals = {{"host", "Int", {}}};
+    p.functions.push_back({"helper",
+                           "Int",
+                           0,
+                           {{"Int", "x"}},
+                           {{Op::Int, {}, 0, -1, -1, 0, {}}, {Op::Return, {}, 0, -1, -1, 0, {}}},
+                           {}});
+    VM vm(p);
+    vm.bind("host", [](CvContext* c, const CvValue*, int, void*) -> CvValue {
+        cv_enter(c, 1, nullptr);
+        cv_tick(c, 0, 7, 5);
+        throw std::runtime_error("native failure");
+    });
+    reject([&] { vm.run(); }, "at helper (example.rook:7:5)\n  at main (example.rook:3:1)");
+}
 void nestedReload() {
     auto p = sample();
     p.functions[0].code = {{Op::Call, {}, -1, -1, -1, 1, {}},
@@ -1164,6 +1185,8 @@ int main(int argc, char** argv) {
             rejectedReload();
         else if (name == "pairs")
             pairs();
+        else if (name == "native_frame")
+            nativeFrame();
         else if (name == "copy")
             recordCopy();
         else if (name == "heap")
