@@ -4,7 +4,10 @@
 #include "rook/plugin_contract.hpp"
 #include <algorithm>
 #include <bit>
+#include <charconv>
+#include <chrono>
 #include <iostream>
+#include <map>
 #include <set>
 #include <sstream>
 
@@ -76,6 +79,12 @@ struct VM::Debugger {
         }
     }
 };
+// A verified candidate whose layout fits, waiting for its changed code to go idle.
+struct VM::PendingReload {
+    Program program;
+    std::chrono::steady_clock::time_point retry{};
+    bool reported = false;
+};
 VM::VM(Program program, Options opts) : p(std::move(program)) {
     verify(p);
     if (opts.headless && !opts.frames) opts.frames = 1;
@@ -109,35 +118,110 @@ void VM::bind(const std::string& name, CvNative callback, void* data) {
     cv_bind(&ctx, name.c_str(), callback, data);
 }
 void VM::watch(std::function<std::optional<Program>()> callback) {
+    pending.reset();
     reload = std::move(callback);
 }
 namespace {
 bool sameSlot(const Slot& a, const Slot& b) {
     return a.name == b.name && a.type == b.type;
 }
-bool compatible(const Program& a, const Program& b, const CvContext& ctx) {
-    if (a.classes.size() != b.classes.size() || a.functions.size() != b.functions.size() ||
-        a.externals.size() != b.externals.size() || a.files != b.files || a.entry != b.entry)
-        return false;
+// Generated names are translated to the declaration the user wrote.
+std::string label(const Program& p, const std::string& kind, std::string_view name) {
+    constexpr std::string_view frame = "$frame", task = "$task$";
+    auto plain = [](std::string_view text) {
+        if (auto end = text.find("::"); text.starts_with("$file") && end != text.npos)
+            text.remove_prefix(end + 2);
+        return std::string(text);
+    };
+    if (name.starts_with(frame)) {
+        size_t factory = 0;
+        auto parsed = std::from_chars(name.data() + frame.size(),
+                                      name.data() + name.size(), factory);
+        if (parsed.ec == std::errc{} && factory < p.functions.size())
+            return "coroutine " + plain(p.functions[factory].name);
+        if (auto pos = name.find(task); pos != name.npos)
+            return "coroutine " + plain(name.substr(pos + task.size()));
+    }
+    return kind + " " + plain(name);
+}
+[[noreturn]] void restart(const std::string& reason) {
+    throw std::runtime_error(reason + ", restart required");
+}
+template <class T>
+void requireSameNames(const Program& a, const Program& b, const std::string& kind, const T& before,
+                      const T& after) {
+    if (std::equal(before.begin(), before.end(), after.begin(), after.end(),
+                   [](auto& x, auto& y) { return x.name == y.name; }))
+        return;
+    auto missing = [](const T& from, const T& in) {
+        std::set<std::string_view> names;
+        for (auto& item : in)
+            names.insert(item.name);
+        const std::string* found = nullptr;
+        for (auto& item : from) {
+            if (names.contains(item.name)) continue;
+            if (!item.name.starts_with("$")) return &item.name;
+            if (!found) found = &item.name;
+        }
+        return found;
+    };
+    if (auto* name = missing(after, before)) restart(label(b, kind, *name) + " was added");
+    if (auto* name = missing(before, after)) restart(label(a, kind, *name) + " was removed");
+    restart(kind + " declarations changed order");
+}
+// Throw when the running program can never adopt the candidate.
+void requireLayout(const Program& a, const Program& b) {
+    if (a.files != b.files) restart("source file list changed");
+    // Declaration lists come first, since an insertion also shifts the indices in class layouts.
+    requireSameNames(a, b, "function", a.functions, b.functions);
+    requireSameNames(a, b, "class", a.classes, b.classes);
+    requireSameNames(a, b, "external function", a.externals, b.externals);
+    if (a.entry != b.entry) restart("entry function changed");
     for (size_t i = 0; i < a.classes.size(); ++i) {
         auto& x = a.classes[i];
         auto& y = b.classes[i];
-        if (x.name != y.name || x.base != y.base || x.abstract != y.abstract ||
-            x.contracts != y.contracts || x.methods != y.methods ||
+        if (x.base != y.base || x.abstract != y.abstract || x.contracts != y.contracts ||
+            x.methods != y.methods ||
             !std::equal(x.fields.begin(), x.fields.end(), y.fields.begin(), y.fields.end(),
                         sameSlot))
+            restart(label(a, "class", x.name) + " changed layout");
+    }
+    auto signatures = [&](const std::string& kind, auto& before, auto& after) {
+        for (size_t i = 0; i < before.size(); ++i) {
+            auto& x = before[i];
+            auto& y = after[i];
+            if (x.result != y.result || x.params != y.params ||
+                !std::equal(x.regs.begin(), x.regs.begin() + x.params, y.regs.begin(), sameSlot))
+                restart(label(a, kind, x.name) + " changed signature");
+        }
+    };
+    signatures("function", a.functions, b.functions);
+    signatures("external function", a.externals, b.externals);
+}
+bool sameCode(const Program& a, const Program& b, int index) {
+    auto& x = a.functions[index];
+    auto& y = b.functions[index];
+    if (x.code.size() != y.code.size() ||
+        !std::equal(x.regs.begin(), x.regs.end(), y.regs.begin(), y.regs.end(), sameSlot))
+        return false;
+    for (size_t j = 0; j < x.code.size(); ++j) {
+        auto& before = x.code[j];
+        auto& after = y.code[j];
+        if (before.op != after.op || before.a != after.a || before.b != after.b ||
+            before.c != after.c || before.args != after.args)
+            return false;
+        if (before.op == Op::String) {
+            if (a.strings[before.imm] != b.strings[after.imm]) return false;
+        } else if (before.imm != after.imm)
             return false;
     }
-    auto signature = [](const Function& x, const Function& y) {
-        return x.name == y.name && x.result == y.result && x.params == y.params &&
-               std::equal(x.regs.begin(), x.regs.begin() + x.params, y.regs.begin(), sameSlot);
-    };
-    if (!std::equal(a.functions.begin(), a.functions.end(), b.functions.begin(), signature) ||
-        !std::equal(a.externals.begin(), a.externals.end(), b.externals.begin(), signature))
-        return false;
-    std::set<int> live;
+    return true;
+}
+// Name the changed code that is still in use, or return an empty string.
+std::string blockedBy(const Program& a, const Program& b, const CvContext& ctx) {
+    std::map<int, const char*> live;
     for (auto& frame : ctx.stack)
-        live.insert(frame.fn);
+        live.emplace(frame.fn, " is active");
     // A suspended coroutine has left the stack, but still owns a continuation
     // in its resume method. The first field is the compiler-generated state.
     for (auto& obj : ctx.heap) {
@@ -145,41 +229,37 @@ bool compatible(const Program& a, const Program& b, const CvContext& ctx) {
         auto& cls = a.classes[obj->cls];
         if (cls.name.starts_with("$frame") && !cls.methods.empty() &&
             obj->values[0].tag == CV_INT && obj->values[0].i > 0)
-            live.insert(cls.methods.front());
+            live.emplace(cls.methods.front(), " is suspended");
     }
-    for (int index : live) {
-        auto& x = a.functions[index];
-        auto& y = b.functions[index];
-        if (x.code.size() != y.code.size() ||
-            !std::equal(x.regs.begin(), x.regs.end(), y.regs.begin(), y.regs.end(), sameSlot))
-            return false;
-        for (size_t j = 0; j < x.code.size(); ++j) {
-            auto& before = x.code[j];
-            auto& after = y.code[j];
-            if (before.op != after.op || before.a != after.a || before.b != after.b ||
-                before.c != after.c || before.args != after.args)
-                return false;
-            if (before.op == Op::String) {
-                if (a.strings[before.imm] != b.strings[after.imm]) return false;
-            } else if (before.imm != after.imm)
-                return false;
-        }
-    }
-    return true;
+    for (auto [index, state] : live)
+        if (!sameCode(a, b, index)) return label(a, "function", a.functions[index].name) + state;
+    return {};
 }
 } // namespace
 void VM::reloadAtFrame() {
     try {
-        auto candidate = reload();
-        if (!candidate) return;
-        verify(*candidate);
-        if (!compatible(p, *candidate, ctx))
-            throw std::runtime_error(
-                "active frame or declaration layout changed, restart required");
-        p = std::move(*candidate);
+        if (auto candidate = reload()) {
+            pending.reset();
+            verify(*candidate);
+            requireLayout(p, *candidate);
+            pending = std::make_unique<PendingReload>(std::move(*candidate));
+        } else if (!pending || std::chrono::steady_clock::now() < pending->retry)
+            return;
+        if (auto blocked = blockedBy(p, pending->program, ctx); !blocked.empty()) {
+            pending->retry = std::chrono::steady_clock::now() + std::chrono::milliseconds(250);
+            // The main loop never leaves the stack, so report each candidate only once.
+            if (!pending->reported)
+                std::cerr << "[rook] keeping current code: " << blocked << ", will retry\n";
+            pending->reported = true;
+            return;
+        }
+        p = std::move(pending->program);
+        pending.reset();
         refreshMetadata();
         std::cerr << "[rook] reloaded at frame boundary\n";
     } catch (const std::exception& e) {
+        // The source no longer matches an older candidate.
+        pending.reset();
         std::cerr << "[rook] keeping current code: " << e.what() << "\n";
     }
 }
