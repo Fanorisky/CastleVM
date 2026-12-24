@@ -77,6 +77,35 @@ Program sample() {
                            {Op::Return, {}, 0, -1, -1, 0, {}}};
     return p;
 }
+void bitwise() {
+    auto evaluate = [](Op op, int64_t left, int64_t right) {
+        auto p = sample();
+        p.functions[0].code[0].imm = left;
+        p.functions[0].code[1].imm = right;
+        p.functions[0].code[2].op = op;
+        std::ostringstream out;
+        save(p, out);
+        std::istringstream in(out.str());
+        return VM(load(in)).run();
+    };
+    require(evaluate(Op::AndI, 12, 10) == 8 && evaluate(Op::OrI, 12, 10) == 14 &&
+                evaluate(Op::XorI, 12, 10) == 6,
+            "bitwise result");
+    require(evaluate(Op::ShlI, 3, 4) == 48 && evaluate(Op::ShrI, 200, 3) == 25, "shift result");
+    require(cv_shl(cv_int(1), cv_int(63)).i == INT64_MIN, "sign bit shift");
+    require(cv_shr(cv_int(INT64_MIN), cv_int(63)).i == -1, "arithmetic shift");
+    for (auto op : {Op::ShlI, Op::ShrI})
+        for (int count : {-1, 64})
+            reject([&] { evaluate(op, 1, count); }, "outside 0 to 63");
+    auto p = sample();
+    p.functions[0].code[2].op = Op::AndI;
+    std::ostringstream out;
+    save(p, out);
+    auto bytes = out.str();
+    bytes[4] = 7;
+    std::istringstream old(bytes);
+    reject([&] { load(old); }, "bytecode");
+}
 void codec() {
     auto p = sample();
     std::ostringstream out;
@@ -117,7 +146,7 @@ void rbcVersions() {
     std::istringstream v1(v1Bytes);
     auto oldBase = load(v1);
     require(oldBase.inputVersion == 1 && VM(oldBase).run() == 42, "RBC 1 base fixture");
-    require(encode(oldBase) == baseBytes, "RBC 1 did not canonicalize to RBC 7");
+    require(encode(oldBase) == baseBytes, "RBC 1 did not canonicalize to RBC 8");
 
     Program dispatch;
     dispatch.entry = 0;
@@ -151,7 +180,7 @@ void rbcVersions() {
     auto oldDispatch = load(v2);
     require(oldDispatch.inputVersion == 2 && VM(oldDispatch).run() == 42,
             "RBC 2 interface/dispatch fixture");
-    require(encode(oldDispatch) == dispatchBytes, "RBC 2 did not canonicalize to RBC 7");
+    require(encode(oldDispatch) == dispatchBytes, "RBC 2 did not canonicalize to RBC 8");
     auto invalidV1Dispatch = versioned(dispatchBytes, 1);
     reject([&] {
         std::istringstream in(invalidV1Dispatch);
@@ -195,7 +224,7 @@ void rbcVersions() {
     auto oldExtend = load(v3);
     require(oldExtend.inputVersion == 3 && VM(oldExtend).run() == 42,
             "RBC 3 Extend fixture");
-    require(encode(oldExtend) == extendBytes, "RBC 3 did not canonicalize to RBC 7");
+    require(encode(oldExtend) == extendBytes, "RBC 3 did not canonicalize to RBC 8");
     auto invalidV2Extend = versioned(extendBytes, 2);
     reject([&] {
         std::istringstream in(invalidV2Extend);
@@ -238,7 +267,7 @@ void singlePrecision() {
     auto currentProgram = load(current);
     require(currentProgram.inputVersion == 4 && VM(currentProgram).run() == 0,
             "RBC 4 binary32 builtin fixture");
-    require(encode(currentProgram) == narrowBytes, "RBC 4 did not canonicalize to RBC 7");
+    require(encode(currentProgram) == narrowBytes, "RBC 4 did not canonicalize to RBC 8");
     auto narrowV3 = versioned(narrowBytes, 3);
     reject([&] {
         std::istringstream old(narrowV3);
@@ -892,7 +921,7 @@ void stdlib() {
     p.functions[0].code[0] = {Op::Builtin, {}, 0, -1, -1, CV_StdUnixMillis, {}};
     const auto encoded = encode(p);
     std::istringstream current(encoded);
-    require(load(current).inputVersion == 7, "new builtin did not encode as RBC 7");
+    require(load(current).inputVersion == bytecodeVersion, "new builtin encoding");
     Program byteProgram;
     byteProgram.entry = 0;
     byteProgram.files = {"bytes.rook"};
@@ -905,7 +934,7 @@ void stdlib() {
                                      {}});
     std::stringstream byteStream;
     save(byteProgram, byteStream);
-    require(load(byteStream).inputVersion == 7, "RBC 7 Bytes type verification");
+    require(load(byteStream).inputVersion == bytecodeVersion, "Bytes type verification");
     auto oldBytes = encode(byteProgram);
     oldBytes[4] = 5;
     reject([&] {
@@ -1072,6 +1101,8 @@ int main(int argc, char** argv) {
         std::string name = argv[1];
         if (name == "codec")
             codec();
+        else if (name == "bitwise")
+            bitwise();
         else if (name == "versions")
             rbcVersions();
         else if (name == "float32")

@@ -228,6 +228,11 @@ struct Verifier {
         case Op::MulI:
         case Op::DivI:
         case Op::ModI:
+        case Op::AndI:
+        case Op::OrI:
+        case Op::XorI:
+        case Op::ShlI:
+        case Op::ShrI:
             pair("Int", "Int");
             break;
         case Op::AddF:

@@ -113,7 +113,8 @@ struct Reader {
             f.code.resize(count(sizeof(Ins), 1000000));
             for (auto& ins : f.code) {
                 ins.op = Op(number<uint8_t>());
-                if ((version < 4 && ins.op >= Op::Float32) ||
+                if ((version < 8 && ins.op >= Op::AndI) ||
+                    (version < 4 && ins.op >= Op::Float32) ||
                     (version < 3 && ins.op >= Op::Extend) ||
                     (version < 2 && ins.op >= Op::Dispatch))
                     bad();
