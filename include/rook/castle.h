@@ -159,6 +159,17 @@ void cv_bind(CvContext*, const char*, CvNative, void*);
 /* Runtime setup operations used by generated C, before entering user code. */
 void cv_plugin_require(CvContext*, const char* name, const char* signature);
 void cv_plugin_static(CvContext*, const char* name, const char* version, RookPluginEntryV1);
+/* Lets worker threads run this module. Both tables hold one entry per function. */
+void cv_threads(CvContext*, const CvCode* checked, const CvCode* optimized);
+/* The current thread's stop request, nonzero once set. Read it atomically and call
+   cv_stop to unwind the worker. */
+const int* cv_stop_flag(void);
+#ifdef __cplusplus
+[[noreturn]]
+#elif defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
+_Noreturn
+#endif
+void cv_stop(void);
 CvValue* cv_args(CvContext*, int);
 
 #ifdef __cplusplus

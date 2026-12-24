@@ -1,4 +1,5 @@
 #include "json.hpp"
+#include "threads.hpp"
 #include "values.hpp"
 #include "network.hpp"
 #include <charconv>
@@ -209,7 +210,7 @@ CvValue applicationBuiltin(CvContext* ctx, CvBuiltin op, const CvValue* args) {
                           std::chrono::steady_clock::now().time_since_epoch()).count());
     case CV_StdSleepMillis:
         if (args[0].i < 0) throw std::runtime_error("sleep duration must not be negative");
-        std::this_thread::sleep_for(std::chrono::milliseconds(args[0].i));
+        sleepFor(*ctx, args[0].i);
         return cv_void();
     case CV_StdJsonTokens:
         return stringArray(ctx, jsonTokens(object(args[0]).text));

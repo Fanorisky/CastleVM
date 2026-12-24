@@ -5,25 +5,23 @@
 
 namespace rook {
 class VM {
-    Program p;
+    // Workers keep the image they started with when the program reloads.
+    struct Image;
+    std::shared_ptr<const Image> image;
+    std::vector<const Binding*> externals;
     std::function<std::optional<Program>()> reload;
-    void refreshMetadata();
+    void install(std::shared_ptr<const Image>);
     void reloadAtFrame();
-    std::vector<const char*> files;
-    std::vector<CvFunction> functions;
-    std::vector<int> copyClasses;
-    std::vector<CvClass> classes;
-    std::vector<std::vector<int>> dispatch;
     CvContext ctx;
     struct Debugger;
     std::unique_ptr<Debugger> debugger;
     struct PendingReload;
     std::unique_ptr<PendingReload> pending;
-    struct Code;
-    std::unique_ptr<Code> code;
     struct Position;
-    template <bool observed> CvValue execute(int entry);
+    template <bool observed> CvValue execute(int entry, const CvValue* args);
     template <bool observed> bool resume(Position& at, CvValue& output);
+    struct Worker;
+    VM(std::shared_ptr<const Image>, const Options&);
 
   public:
     explicit VM(Program, Options = {});

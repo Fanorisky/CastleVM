@@ -1158,6 +1158,105 @@ void networking() {
     auto invalid = call(CV_StdHttpStart, {str("GET"), str("https://"), empty, body, str("")});
     require(field(invalid, 0) == "error" && ctx.metrics.httpErrors == 2, "bad HTTP URL");
 }
+// Job starts itself on a worker. Box carries a message through a channel.
+Program threaded(std::vector<Ins> body) {
+    auto p = sample();
+    p.strings = {"handle"};
+    p.classes.push_back({"Job", -1, {{"[Int]", "outcome"}, {"Int", "input"}}, {1}, false, {}});
+    p.classes.push_back({"Box", -1, {{"[Int]", "items"}}, {}, false, {}});
+    p.classes.push_back({"Tag", -1, {{"String", "text"}}, {}, false, {}});
+    p.functions[0].regs = {{"Int", "result"}, {"[Int]", "list"}, {"Int", "input"},
+                           {"Job", "job"},    {"[String]", "reply"}, {"Bool", "wait"},
+                           {"Box", "box"},    {"Tag", "tag"}, {"String", "text"}};
+    p.functions[0].code = {{Op::Array, {}, 1, -1, -1, 0, {}},
+                           {Op::Int, {}, 0, -1, -1, 0, {}},
+                           {Op::Int, {}, 2, -1, -1, 41, {}},
+                           {Op::New, {}, 3, -1, -1, 0, {1, 2}},
+                           {Op::Bool, {}, 5, -1, -1, 1, {}}};
+    auto& code = p.functions[0].code;
+    code.insert(code.end(), body.begin(), body.end());
+    p.functions.push_back({"Job.run",
+                           "Void",
+                           1,
+                           {{"Job", "this"}, {"Int", "value"}, {"Int", "one"}, {"[Int]", "outcome"}},
+                           {{Op::Get, {}, 1, 0, -1, 1, {}},
+                            {Op::Int, {}, 2, -1, -1, 1, {}},
+                            {Op::AddI, {}, 1, 1, 2, 0, {}},
+                            {Op::Set, {}, 0, 1, -1, 1, {}},
+                            {Op::Get, {}, 3, 0, -1, 0, {}},
+                            {Op::Push, {}, 3, 1, -1, 0, {}},
+                            {Op::Return, {}, -1, -1, -1, 0, {}}},
+                           {}});
+    return p;
+}
+void threads() {
+    const Ins start{Op::Builtin, {}, 4, -1, -1, CV_StdThreadStart, {3}};
+    const Ins join{Op::Builtin, {}, 4, -1, -1, CV_StdThreadPoll, {3, 5}};
+    const Ins open{Op::Builtin, {}, -1, -1, -1, CV_StdChannelOpen, {3}};
+    const Ins box{Op::New, {}, 6, -1, -1, 1, {1}};
+    const Ins receive{Op::Builtin, {}, 0, -1, -1, CV_StdChannelReceive, {3, 6, 5}};
+    const Ins done{Op::Return, {}, 0, -1, -1, 0, {}};
+
+    // The caller sees the outcome, but keeps its own input.
+    auto p = threaded({start, join,
+                       {Op::Get, {}, 1, 3, -1, 0, {}},
+                       {Op::Int, {}, 0, -1, -1, 0, {}},
+                       {Op::Load, {}, 0, 1, 0, 0, {}},
+                       {Op::Get, {}, 2, 3, -1, 1, {}},
+                       {Op::AddI, {}, 0, 0, 2, 0, {}},
+                       done});
+    std::istringstream encoded(encode(p));
+    require(VM(load(encoded)).run() == 83, "worker outcome");
+    Options opts;
+    opts.limit = 100;
+    require(VM(p, opts).run() == 83, "worker outcome with a limit");
+    auto old = p;
+    old.inputVersion = 7;
+    reject([&] { verify(old); }, "requires RBC 8");
+    // A handle abandoned by the program is joined with its context.
+    require(VM(threaded({start, {Op::Move, {}, 0, 2, -1, 0, {}}, done})).run() == 41,
+            "abandoned worker");
+    reject([&] { VM(threaded({start, start, done})).run(); }, "already started");
+    reject([&] { VM(threaded({join, done})).run(); }, "unknown worker");
+    reject([&] { VM(threaded({open, box, receive, done})).run(); }, "waiting forever");
+
+    auto noMethod = threaded({box, {Op::Builtin, {}, 4, -1, -1, CV_StdThreadStart, {6}}, done});
+    reject([&] { verify(noMethod); }, "invalid worker class");
+    auto noObject = threaded({{Op::Builtin, {}, 4, -1, -1, CV_StdThreadStart, {1}}, done});
+    reject([&] { verify(noObject); }, "invalid worker class");
+    auto badResult = p;
+    badResult.functions[1].result = "Int";
+    badResult.functions[1].code.back().a = 1;
+    reject([&] { verify(badResult); }, "invalid worker method");
+
+    // Bytecode cannot use a channel to change the type of a field.
+    reject(
+        [&] {
+            VM(threaded({open,
+                         {Op::String, {}, 8, -1, -1, 0, {}},
+                         {Op::New, {}, 7, -1, -1, 2, {8}},
+                         {Op::Builtin, {}, 5, -1, -1, CV_StdChannelSend, {3, 7}},
+                         box, receive, done}))
+                .run();
+        },
+        "unexpected message type");
+    auto native = threaded({start, join, done});
+    native.externals.push_back({"clock", "Void", 0, {}, {}, {}});
+    auto& run = native.functions[1].code;
+    run.insert(run.begin(), {Op::External, {}, -1, -1, -1, 0, {}});
+    native.functions[0].regs.push_back({"Int", "index"});
+    native.functions[0].code = threaded({start, join,
+                                         {Op::Int, {}, 9, -1, -1, 1, {}},
+                                         {Op::Load, {}, 8, 4, 9, 0, {}},
+                                         {Op::Builtin, {}, 5, -1, -1, CV_StdUtf8Valid, {8}},
+                                         {Op::Bool, {}, 5, -1, -1, 0, {}},
+                                         {Op::Builtin, {}, -1, -1, -1, CV_Assert, {5, 8}},
+                                         {Op::Int, {}, 0, -1, -1, 0, {}},
+                                         done})
+                                   .functions[0]
+                                   .code;
+    reject([&] { VM(native).run(); }, "native functions need the main thread: clock");
+}
 } // namespace
 int main(int argc, char** argv) {
     try {
@@ -1203,6 +1302,8 @@ int main(int argc, char** argv) {
             listenerLifetime();
         else if (name == "handles")
             handleAllocation();
+        else if (name == "threads")
+            threads();
         else if (name == "stdlib")
             stdlib();
         else
