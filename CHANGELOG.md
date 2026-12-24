@@ -8,6 +8,10 @@
 - Add plugin-aware entry points for the C embedding API and keep the original
   `CvHost` layout. Validate native arguments through garbage collection.
 
+## 1.3.0 (unreleased)
+
+- Add builtins for value hashing, text, math, directory listings, file copies, standard input, timers, SHA-256, HMAC, secure random bytes, Base64, and hexadecimal. They need RBC 9. The writer emits RBC 9 and the loader accepts RBC 1 through 9.
+
 ## 1.2.0 (unreleased)
 
 - Run bytecode and compiled Rook on worker threads. Every worker has its own context and heap, and messages between them are copied. Compiled programs register their code with `cv_threads`.

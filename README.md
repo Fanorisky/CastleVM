@@ -79,9 +79,9 @@ The last command prints `Hello from CastleVM!`. The [example](examples/assemble.
 | `castlevm program.rbc --profile` | Print function counts, inclusive timings, and GC event details to stderr |
 | `castlevm program.rbc --limit 1000000` | Stop after a million VM instructions |
 
-The loader accepts RBC 1 through 8. The writer emits RBC 8. A successful run returns the integer result of `main`, or zero for a `Void` entry point. Use trusted programs and bindings. A verified program can still consume memory and call native code.
+The loader accepts RBC 1 through 9. The writer emits RBC 9. A successful run returns the integer result of `main`, or zero for a `Void` entry point. Use trusted programs and bindings. A verified program can still consume memory and call native code.
 
-RBC 6 adds managed `Bytes` values for binary files and process output. RBC 7 adds cooperative tasks, asynchronous process polling and HTTP/HTTPS client and server operations. RBC 8 adds bitwise and shift instructions, regular expressions, TCP and WebSocket operations. Executing child processes or accessing files uses the host process's permissions.
+RBC 6 adds managed `Bytes` values for binary files and process output. RBC 7 adds cooperative tasks, asynchronous process polling and HTTP/HTTPS client and server operations. RBC 8 adds bitwise and shift instructions, regular expressions, TCP and WebSocket operations. RBC 9 adds hashing, text, math, timer and digest builtins. Executing child processes or accessing files uses the host process's permissions.
 
 ## Embed the VM
 
@@ -97,7 +97,7 @@ build/host/castle_host build/hello.rbc
 In your own CMake project, enable C++ and link the exported target:
 
 ```cmake
-find_package(CastleVM 1.2 CONFIG REQUIRED)
+find_package(CastleVM 1.3 CONFIG REQUIRED)
 target_link_libraries(my_host PRIVATE CastleVM::castle)
 ```
 

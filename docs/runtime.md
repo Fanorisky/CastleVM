@@ -15,13 +15,14 @@ A `rook::Program` contains typed registers, bytecode, and the metadata needed fo
 | RBC 5 | Yes | No | Application standard-library builtins |
 | RBC 6 | Yes | No | Managed Bytes values and process/file byte APIs |
 | RBC 7 | Yes | No | Task operations, nonblocking process and HTTP I/O, and TLS |
-| RBC 8 | Yes | Yes | Bitwise and shift instructions for `Int`, and builtins for regular expressions, TCP, WebSocket, worker threads, and channels |
+| RBC 8 | Yes | No | Bitwise and shift instructions for `Int`, and builtins for regular expressions, TCP, WebSocket, worker threads, and channels |
+| RBC 9 | Yes | Yes | Builtins for hashing, text, math, files, standard input, timers, digests, and encodings |
 
 `rook::load` verifies the input and records the file version in `Program::inputVersion`. The disassembler shows that version. Saving a loaded program writes the latest format and keeps its instructions.
 
 ## File layout
 
-The [codec](../src/vm/bytecode.cpp) writes little-endian integers. Table lengths and string byte lengths are unsigned 32-bit integers. Strings contain no trailing terminator or embedded NUL. The header for RBC 8 is `52 42 43 00 08 00 00 00`.
+The [codec](../src/vm/bytecode.cpp) writes little-endian integers. Table lengths and string byte lengths are unsigned 32-bit integers. Strings contain no trailing terminator or embedded NUL. The header for RBC 9 is `52 42 43 00 09 00 00 00`.
 
 | Section | Contents, in order |
 | --- | --- |
