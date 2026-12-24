@@ -3,6 +3,7 @@
 #include "rook/vm.hpp"
 #include <bit>
 #include <cmath>
+#include <cstdlib>
 #include <iostream>
 #include <sstream>
 
@@ -627,6 +628,18 @@ void stdlib() {
     auto pathParts = std::array<CvValue, 2>{cv_string(&ctx, "a/"), cv_string(&ctx, "b/../c.txt")};
     require(display(ctx, cv_builtin(&ctx, CV_StdPathJoin, pathParts.data())) == "a/c.txt",
             "path join normalization");
+#ifdef _WIN32
+    require(_wputenv_s(L"CASTLE_STDLIB_TEST", L"\u03BB") == 0, "set environment");
+#else
+    require(setenv("CASTLE_STDLIB_TEST", "\xCE\xBB", 1) == 0, "set environment");
+#endif
+    auto variable = cv_string(&ctx, "CASTLE_STDLIB_TEST");
+    auto found = cv_builtin(&ctx, CV_StdEnvGet, &variable);
+    require(cv_length(found).i == 1 && display(ctx, cv_get(found, 0)) == "\xCE\xBB",
+            "environment value is not UTF-8");
+    variable = cv_string(&ctx, "CASTLE_STDLIB_MISSING");
+    require(cv_length(cv_builtin(&ctx, CV_StdEnvGet, &variable)).i == 0,
+            "missing environment variable was returned");
     require(cv_builtin(&ctx, CV_StdUnixMillis, nullptr).tag == CV_INT &&
                 cv_builtin(&ctx, CV_StdMonotonicMillis, nullptr).tag == CV_INT,
             "clock builtins did not return Int");
