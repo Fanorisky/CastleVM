@@ -23,6 +23,10 @@ class Socket {
     ~Socket();
     int listen(const std::string& host, int port);
     bool accept(Socket& peer);
+    // Numeric address and port of the other side.
+    std::string peer() const;
+    // Ends the sending direction.
+    void finish();
     enum class State { Connected, Pending, Failed };
     State connect(const Address& address);
     State connected();

@@ -16,6 +16,8 @@ struct Platform;
 struct Network;
 struct Threads;
 struct ProcessRegistry;
+struct RegexCache;
+struct Streams;
 struct PluginRegistry;
 struct PluginSource {
     std::string name, version;
@@ -148,6 +150,8 @@ struct CvContext {
     std::unique_ptr<rook::Platform> platform;
     std::shared_ptr<rook::ProcessRegistry> processes;
     std::shared_ptr<rook::Network> network;
+    std::shared_ptr<rook::Streams> streams;
+    std::shared_ptr<rook::RegexCache> regexes;
     rook::RuntimeMetrics metrics;
     std::unordered_map<rook::HeapObject*, std::chrono::steady_clock::time_point> suspended;
     std::unordered_map<rook::HeapObject*, std::chrono::steady_clock::time_point> awaiting;

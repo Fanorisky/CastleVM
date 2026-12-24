@@ -22,7 +22,7 @@ CastleVM is the virtual machine and runtime for the [Rook programming language](
 
 - **The `castlevm` command**, which runs, debugs, and profiles bytecode
 - **The interpreter**, which verifies a program before running it and can be embedded through a C or C++ API
-- **The runtime library**, shared with native programs compiled by Rook, with garbage collection, async tasks, files, processes, and HTTP with TLS
+- **The runtime library**, shared with native programs compiled by Rook, with garbage collection, async tasks, files, processes, regular expressions, and HTTP, TCP and WebSocket connections with TLS
 - **The plugin SDK**, a stable C ABI for native extensions
 
 ```c
@@ -81,7 +81,7 @@ The last command prints `Hello from CastleVM!`. The [example](examples/assemble.
 
 The loader accepts RBC 1 through 8. The writer emits RBC 8. A successful run returns the integer result of `main`, or zero for a `Void` entry point. Use trusted programs and bindings. A verified program can still consume memory and call native code.
 
-RBC 6 adds managed `Bytes` values for binary files and process output. RBC 7 adds cooperative tasks, asynchronous process polling and HTTP/HTTPS client and server operations. RBC 8 adds bitwise and shift instructions. Executing child processes or accessing files uses the host process's permissions.
+RBC 6 adds managed `Bytes` values for binary files and process output. RBC 7 adds cooperative tasks, asynchronous process polling and HTTP/HTTPS client and server operations. RBC 8 adds bitwise and shift instructions, regular expressions, TCP and WebSocket operations. Executing child processes or accessing files uses the host process's permissions.
 
 ## Embed the VM
 

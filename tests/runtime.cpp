@@ -1025,6 +1025,16 @@ void stdlib() {
         std::istringstream stream(oldAsync);
         load(stream);
     }, "asynchronous process builtins require RBC 7");
+    Program regexBuiltin = asyncBuiltin;
+    regexBuiltin.functions[0].regs[1] = {"String", "flags"};
+    regexBuiltin.functions[0].code[1] = {Op::String, {}, 1, -1, -1, 0, {}};
+    regexBuiltin.functions[0].code[2].imm = CV_StdRegexCompile;
+    auto oldRegex = encode(regexBuiltin);
+    oldRegex[4] = 7;
+    reject([&] {
+        std::istringstream stream(oldRegex);
+        load(stream);
+    }, "builtin requires RBC 8");
 }
 void listenerLifetime() {
     CvContext ctx;
@@ -1157,6 +1167,62 @@ void networking() {
     require(field(closed, 0) == "error", "closed listener");
     auto invalid = call(CV_StdHttpStart, {str("GET"), str("https://"), empty, body, str("")});
     require(field(invalid, 0) == "error" && ctx.metrics.httpErrors == 2, "bad HTTP URL");
+}
+
+void streaming() {
+    CvContext ctx;
+    const CvFunction fn{"host", 2, 0};
+    ctx.module.functions = &fn;
+    auto* regs = cv_enter(&ctx, 0, nullptr);
+    ctx.inNative = true;
+    auto str = [&](const char* s) { return cv_string(&ctx, s); };
+    auto call = [&](CvBuiltin op, std::initializer_list<CvValue> args) {
+        return cv_builtin(&ctx, op, args.begin());
+    };
+    auto field = [&](CvValue reply, int i) { return display(ctx, cv_get(reply, i)); };
+    auto finish = [&](CvBuiltin op, std::initializer_list<CvValue> args) {
+        auto reply = call(op, args);
+        for (int i = 0; i < 5000 && field(reply, 0) == "pending"; ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            reply = call(op, args);
+        }
+        return reply;
+    };
+    auto listen = call(CV_StdTcpListen, {str("127.0.0.1"), cv_int(0), str(""), str("")});
+    require(field(listen, 0) == "ok", "TCP listen");
+    auto listener = cv_get(listen, 1);
+    const int port = std::stoi(field(listen, 2));
+    auto connect = call(CV_StdTcpConnect, {str("127.0.0.1"), cv_int(port), cv_bool(false), str("")});
+    require(field(connect, 0) == "ok", "TCP connect");
+    auto client = cv_get(connect, 1);
+    require(field(finish(CV_StdTcpFlush, {client, cv_bool(false)}), 0) == "ok", "TCP opened");
+    auto accepted = finish(CV_StdTcpAccept, {listener});
+    require(field(accepted, 0) == "ok" && field(accepted, 2).starts_with("127.0.0.1:"), "peer");
+    auto server = cv_get(accepted, 1);
+
+    uint8_t bytes[]{0, 10, 255};
+    call(CV_StdTcpWrite, {client, cv_bytes(&ctx, sizeof bytes, bytes)});
+    require(field(finish(CV_StdTcpFlush, {client, cv_bool(true)}), 0) == "ok", "TCP finish");
+    require(field(finish(CV_StdTcpRead, {server, cv_int(9), cv_int(2)}), 1) == std::string(1, '\0'),
+            "line");
+    require(field(finish(CV_StdTcpRead, {server, cv_int(9), cv_int(0)}), 1) == "\xff", "rest");
+    require(field(finish(CV_StdTcpRead, {server, cv_int(9), cv_int(2)}), 0) == "end", "end");
+    require(field(call(CV_StdWsReceive, {server}), 1) == "WebSocket: not a WebSocket connection",
+            "message on a byte stream");
+    require(field(call(CV_StdTcpWrite, {server, cv_bytes(&ctx, 3, bytes)}), 1) ==
+                "TCP: connection closed", "failed connection is released");
+
+    // Collection keeps reachable handles and closes the others.
+    ctx.inNative = false;
+    regs[0] = listener;
+    ctx.collect();
+    regs[1] = cv_string(&ctx, "127.0.0.1");
+    require(field(call(CV_StdTcpAccept, {regs[0]}), 0) == "pending", "reachable listener");
+    regs[0] = cv_void();
+    ctx.collect();
+    ctx.inNative = true;
+    const CvValue plain[]{regs[1], cv_int(port), str(""), str("")};
+    require(field(cv_builtin(&ctx, CV_StdTcpListen, plain), 0) == "ok", "abandoned listener");
 }
 // Job starts itself on a worker. Box carries a message through a channel.
 Program threaded(std::vector<Ins> body) {
@@ -1298,6 +1364,8 @@ int main(int argc, char** argv) {
             gcProfile();
         else if (name == "network")
             networking();
+        else if (name == "streams")
+            streaming();
         else if (name == "listener")
             listenerLifetime();
         else if (name == "handles")

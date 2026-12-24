@@ -1,13 +1,18 @@
 #include "network.hpp"
 #include "http.hpp"
-#include "tls.hpp"
+#include "transport.hpp"
 #include "values.hpp"
 #include <algorithm>
+#include <atomic>
 
 namespace rook {
 using namespace std::chrono_literals;
 namespace net {
 using Clock = std::chrono::steady_clock;
+std::string newHandle() {
+    static std::atomic<uint64_t> next = 0;
+    return std::to_string(++next);
+}
 struct Listener {
     Socket socket;
     std::shared_ptr<Credentials> credentials;
@@ -17,58 +22,40 @@ struct Listener {
 };
 struct Connection {
     Clock::time_point started = Clock::now();
-    Socket socket;
-    std::unique_ptr<Tls> tls;
+    Transport link;
     HeapObject* owner;
     std::string listener;
     Message message;
-    std::future<Addresses> resolving;
-    Addresses addresses;
-    size_t next = 0, sent = 0;
+    size_t sent = 0;
     std::string output;
-    enum Phase { Resolve, Connecting, Handshake, Sending, Receiving, Handling, Closing } phase;
+    enum Phase { Opening, Sending, Receiving, Handling, Closing } phase;
     Connection(HeapObject* task, const std::string& server, bool head = false)
         : owner(task), listener(server), message(!server.empty(), head),
-          phase(server.empty() ? Resolve : Handshake) {}
-    bool connect() {
-        auto status = phase == Connecting ? socket.connected() : Socket::State::Failed;
-        while (status == Socket::State::Failed) {
-            if (next == addresses.size()) throw std::runtime_error("connection failed");
-            status = socket.connect(*addresses[next++]);
-        }
-        phase = status == Socket::State::Pending ? Connecting : Handshake;
-        return phase == Handshake;
-    }
+          phase(Opening) {}
     Strings poll() {
         if (Clock::now() - started > 30s) throw std::runtime_error("timeout");
-        if (phase == Resolve) {
-            if (resolving.wait_for(0s) != std::future_status::ready) return {"pending"};
-            addresses = resolving.get();
-        }
-        if ((phase == Resolve || phase == Connecting) && !connect()) return {"pending"};
-        if (phase == Handshake) {
-            if (tls && !tls->handshake()) return {"pending"};
+        if (phase == Opening) {
+            if (!link.open()) return {"pending"};
             phase = listener.empty() ? Sending : Receiving;
         }
         if (phase == Sending) {
             auto* data = reinterpret_cast<const unsigned char*>(output.data()) + sent;
             auto size = std::min(output.size() - sent, size_t(16384));
-            int n = tls ? tls->send(data, size) : socket.send(data, size);
+            int n = link.send(data, size);
             if (n > 0) sent += size_t(n);
             if (sent < output.size()) return {"pending"};
             phase = listener.empty() ? Receiving : Closing;
         }
         if (phase == Receiving) {
             unsigned char buffer[16384];
-            int n =
-                tls ? tls->receive(buffer, sizeof buffer) : socket.receive(buffer, sizeof buffer);
+            int n = link.receive(buffer, sizeof buffer);
             if (n < 0 || !message.read(reinterpret_cast<char*>(buffer), size_t(n)))
                 return {"pending"};
             phase = Handling;
             return message.take();
         }
         if (phase == Closing) {
-            if (tls && !tls->shutdown()) return {"pending"};
+            if (link.tls && !link.tls->shutdown()) return {"pending"};
             return {"ok"};
         }
         throw std::runtime_error("response expected");
@@ -77,10 +64,9 @@ struct Connection {
 } // namespace net
 
 struct Network {
-    uint64_t next = 0;
     std::unordered_map<std::string, net::Listener> listeners;
     std::unordered_map<std::string, std::unique_ptr<net::Connection>> connections;
-    std::string handle() { return std::to_string(++next); }
+    std::string handle() { return net::newHandle(); }
     void close(const std::string& id) {
         if (listeners.erase(id))
             std::erase_if(connections, [&](auto& entry) { return entry.second->listener == id; });
@@ -151,19 +137,20 @@ net::Strings perform(CvContext* ctx, CvBuiltin op, const CvValue* args) {
             conn->output = net::request(id, url, headers(args[2]), object(args[3]).bytes);
             const auto& ca = object(args[4]).text;
             if (url.secure)
-                conn->tls = net::Tls::open(conn->socket, net::clientCredentials(ca), url.host);
+                conn->link.tls =
+                    net::Tls::open(conn->link.socket, net::clientCredentials(ca), url.host);
             else if (!ca.empty())
                 throw std::runtime_error("CA file requires https://");
-            conn->resolving = net::resolve(url.host, url.port);
+            conn->link.connect(url.host, url.port);
         } else {
             auto it = io.listeners.find(id);
             if (it == io.listeners.end()) throw std::runtime_error("listener closed");
             auto& server = it->second;
             server.owner = activeTask(ctx);
             conn = std::make_unique<net::Connection>(server.owner, id);
-            if (!server.socket.accept(conn->socket)) return {"pending"};
+            if (!server.socket.accept(conn->link.socket)) return {"pending"};
             if (server.credentials)
-                conn->tls = net::Tls::open(conn->socket, server.credentials, "");
+                conn->link.tls = net::Tls::open(conn->link.socket, server.credentials, "");
         }
         auto handle = io.handle();
         net::Strings result{"ok", handle};
