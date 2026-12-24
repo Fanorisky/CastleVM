@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="520" height="520" viewBox="0 0 520 520" role="img" aria-label="CastleVM">
+<path fill="#12161F" d="M0 0H520V520H0Z"/>
+<svg x="129.5" y="100" width="261" height="320" viewBox="32 6 176 216">
+<path fill="#5B6475" transform="matrix(1 -.5 0 1 32 50)" d="M0 0H17.6V16H35.2V0H52.8V16H70.4V0H88V106L0 48Z"/>
+<path fill="#798397" transform="matrix(1 .5 0 1 120 6)" d="M0 0H17.6V16H35.2V0H52.8V16H70.4V0H88V48L0 106Z"/>
+<path fill="#EEF0F3" transform="matrix(1 .5 0 1 32 50)" d="M0 0H17.6V16H35.2V0H52.8V16H70.4V0H88V72H55V45A11 11 0 0 0 33 45V72H0Z"/>
+<path fill="#AEB6C4" transform="matrix(1 -.5 0 1 120 94)" d="M0 0H17.6V16H35.2V0H52.8V16H70.4V0H88V72H0Z"/>
+<path fill="#FF6A2B" d="M32 132L120 176L208 132V150L120 194L32 150Z"/>
+<path fill="#EEF0F3" d="M32 160L120 204L208 160V178L120 222L32 178Z"/>
+</svg>
+</svg>
