@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(CastleVM VERSION 1.2.0 LANGUAGES C CXX)
+project(CastleVM VERSION 1.3.0 LANGUAGES C CXX)
 
 include(GNUInstallDirs)
 include(CMakePackageConfigHelpers)
@@ -27,7 +27,7 @@ else()
     set(castle_process src/runtime/process_posix.cpp)
 endif()
 add_library(castle_runtime STATIC
-    src/runtime/runtime.cpp src/runtime/application.cpp src/runtime/json.cpp src/runtime/regex.cpp src/runtime/plugin.cpp
+    src/runtime/runtime.cpp src/runtime/application.cpp src/runtime/library.cpp src/runtime/json.cpp src/runtime/regex.cpp src/runtime/plugin.cpp
     ${castle_process} src/runtime/socket.cpp src/runtime/tls.cpp src/runtime/http.cpp src/runtime/network.cpp
     src/runtime/transport.cpp src/runtime/websocket.cpp src/runtime/stream.cpp src/runtime/threads.cpp)
 include(cmake/Network.cmake)

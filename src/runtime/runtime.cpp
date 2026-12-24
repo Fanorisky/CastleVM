@@ -618,6 +618,8 @@ CvValue cv_builtin(CvContext* c, int op, const CvValue* a) {
             return detail::regexBuiltin(c, CvBuiltin(op), a);
         if (op >= CV_StdArgs && op <= CV_StdBytesFromRawString)
             return detail::applicationBuiltin(c, CvBuiltin(op), a);
+        if (op >= CV_StdHash && op <= CV_StdHexDecode)
+            return detail::libraryBuiltin(c, CvBuiltin(op), a);
         if (op >= CV_StdThreadCores && op <= CV_StdChannelClose)
             return detail::threadBuiltin(c, CvBuiltin(op), a);
         if (c->stopping)

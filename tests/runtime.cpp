@@ -1324,6 +1324,92 @@ void threads() {
     reject([&] { VM(native).run(); }, "native functions need the main thread: clock");
 }
 } // namespace
+void library() {
+    CvContext ctx;
+    CvModule module{};
+    ctx.module = module;
+    auto call = [&](CvBuiltin op, std::vector<CvValue> args) {
+        return cv_builtin(&ctx, op, args.data());
+    };
+    auto text = [&](const char* value) { return cv_string(&ctx, value); };
+    auto show = [&](CvValue value) { return display(ctx, value); };
+    auto raw = [&](std::string_view value) {
+        return cv_bytes(&ctx, value.size(), reinterpret_cast<const uint8_t*>(value.data()));
+    };
+    auto hex = [&](CvValue value) { return show(call(CV_StdHexEncode, {value})); };
+
+    require(call(CV_StdHash, {cv_float(0.0)}).i == call(CV_StdHash, {cv_float(-0.0)}).i &&
+                call(CV_StdHash, {cv_float32(0.0f)}).i == call(CV_StdHash, {cv_float32(-0.0f)}).i,
+            "equal zeros hash differently");
+    require(call(CV_StdHash, {text("a")}).i == call(CV_StdHash, {text("a")}).i &&
+                call(CV_StdHash, {text("a")}).i != call(CV_StdHash, {text("b")}).i,
+            "text hash");
+    require(call(CV_StdHash, {raw("a")}).i == call(CV_StdHash, {raw("b")}).i, "mutable hash");
+    require(call(CV_StdTextFind, {text("h\u00e9llo"), text("l"), cv_int(0)}).i == 2 &&
+                call(CV_StdTextFind, {text("h\u00e9llo"), text("l"), cv_int(3)}).i == 3 &&
+                call(CV_StdTextFind, {text("abc"), text(""), cv_int(3)}).i == 3 &&
+                call(CV_StdTextFind, {text("abc"), text(""), cv_int(4)}).i == -1 &&
+                call(CV_StdTextFindLast, {text("\u00e9\u00e9"), text("\u00e9")}).i == 1,
+            "text search");
+    require(cv_length(call(CV_StdTextSplit, {text(",a,"), text(",")})).i == 3 &&
+                cv_length(call(CV_StdTextSplit, {text(""), text("")})).i == 0 &&
+                cv_length(call(CV_StdTextSplit, {text("h\u00e9"), text("")})).i == 2,
+            "text split");
+    require(show(call(CV_StdTextReplace, {text("aaa"), text("aa"), text("b")})) == "ba" &&
+                show(call(CV_StdTextTrim, {text(" \t "), cv_int(3)})).empty() &&
+                show(call(CV_StdTextTrim, {text(" a "), cv_int(1)})) == "a " &&
+                show(call(CV_StdTextTrim, {text(" a "), cv_int(2)})) == " a",
+            "text edit");
+    reject([&] { call(CV_StdTextRepeat, {text("ab"), cv_int(INT64_MAX)}); }, "too large");
+    auto scalars = text("a\u00e9\u20ac\U0001f600");
+    auto restored = call(CV_StdTextFromPoints, {call(CV_StdTextPoints, {scalars})});
+    require(show(cv_get(restored, 0)) == show(scalars), "scalar round trip");
+    for (int64_t invalid : {int64_t(0), int64_t(0xd800), int64_t(0x110000)}) {
+        CvValue item = cv_int(invalid);
+        require(!cv_length(call(CV_StdTextFromPoints, {cv_array(&ctx, 1, &item)})).i,
+                "invalid scalar accepted");
+    }
+    require(show(call(CV_StdTextFixed, {cv_float(2.0 / 3), cv_int(2)})) == "0.67", "fixed");
+    require(hex(call(CV_StdSha256, {raw("abc")})) ==
+                "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+            "SHA-256 vector");
+    require(hex(call(CV_StdHmacSha256, {raw("Jefe"), raw("what do ya want for nothing?")})) ==
+                "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843",
+            "HMAC vector");
+    require(hex(call(CV_StdHmacSha256, {raw(""), raw("")})) ==
+                "b613679a0814d9ec772f95d778c35fc5ff1697c493715653c6c712144292c5ad",
+            "empty HMAC");
+    const std::pair<const char*, const char*> vectors[] = {
+        {"", ""}, {"f", "Zg=="}, {"fo", "Zm8="}, {"foo", "Zm9v"}, {"foob", "Zm9vYg=="}};
+    for (auto [plain, encoded] : vectors) {
+        require(show(call(CV_StdBase64Encode, {raw(plain), cv_bool(0)})) == encoded, "Base64");
+        auto back = call(CV_StdBase64Decode, {text(encoded), cv_bool(0)});
+        require(hex(cv_get(back, 0)) == hex(raw(plain)), "Base64 round trip");
+    }
+    for (auto bad : {"Zg", "Zh==", "Z", "Zg=a", "Z===", "Zg==Zg=="})
+        require(!cv_length(call(CV_StdBase64Decode, {text(bad), cv_bool(0)})).i, "bad Base64");
+    require(hex(cv_get(call(CV_StdBase64Decode, {text("-_8"), cv_bool(1)}), 0)) == "fbff",
+            "URL Base64");
+    for (auto bad : {"0", "0g", "-1", "+1"})
+        require(!cv_length(call(CV_StdHexDecode, {text(bad)})).i, "bad hex");
+    auto random = call(CV_StdRandomBytes, {cv_int(3000)});
+    require(cv_bytes_size(random) == 3000 &&
+                hex(random) != hex(call(CV_StdRandomBytes, {cv_int(3000)})),
+            "random bytes");
+    reject([&] { call(CV_StdRandomBytes, {cv_int(-1)}); }, "random byte count");
+    require(call(CV_StdTimerPoll, {cv_int(0)}).i && !call(CV_StdTimerPoll, {cv_int(INT64_MAX)}).i &&
+                ctx.waitingForIO,
+            "timer");
+
+    auto p = sample();
+    p.functions[0].code[0] = {Op::Builtin, {}, 0, -1, -1, CV_StdHash, {0}};
+    p.functions[0].code.insert(p.functions[0].code.begin(), {Op::Int, {}, 0, -1, -1, 1, {}});
+    auto encoded = encode(p);
+    std::istringstream current(encoded);
+    load(current);
+    std::istringstream old(versioned(encoded, 8));
+    reject([&] { load(old); }, "requires RBC 9");
+}
 int main(int argc, char** argv) {
     try {
         if (argc != 2) return 2;
@@ -1374,6 +1460,8 @@ int main(int argc, char** argv) {
             threads();
         else if (name == "stdlib")
             stdlib();
+        else if (name == "library")
+            library();
         else
             return 2;
         return 0;

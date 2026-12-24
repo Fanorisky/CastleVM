@@ -30,7 +30,7 @@ struct Class {
     std::vector<Contract> contracts{};
 };
 
-inline constexpr int bytecodeVersion = 8;
+inline constexpr int bytecodeVersion = 9;
 // Opcodes are append-only. Their order is part of the RBC wire format.
 // clang-format off
 #define ROOK_OPS(X) \
