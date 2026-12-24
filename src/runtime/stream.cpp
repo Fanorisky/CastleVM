@@ -3,6 +3,9 @@
 #include "values.hpp"
 #include "websocket.hpp"
 #include <chrono>
+#ifdef __EMSCRIPTEN__
+#include "browser.hpp"
+#endif
 
 namespace rook {
 using namespace std::chrono_literals;
@@ -24,6 +27,9 @@ struct Stream {
     HeapObject *handle = nullptr, *owner = nullptr;
     Buffer input, output;
     std::unique_ptr<WebSocket> socket;
+#ifdef __EMSCRIPTEN__
+    std::unique_ptr<BrowserSocket> browser;
+#endif
     std::string failure;
     size_t chunk = 0;
     bool opened = false, ended = false, finishing = false, finished = false;
@@ -175,7 +181,47 @@ net::Strings connect(CvContext* ctx, std::unique_ptr<net::Stream> stream, const 
     stream->link.connect(host, port);
     return add(*ctx->streams, std::move(stream));
 }
-net::Strings perform(CvContext* ctx, CvBuiltin op, const CvValue* args) {
+#ifdef __EMSCRIPTEN__
+net::Strings performInBrowser(CvContext* ctx, CvBuiltin op, const CvValue* args) {
+    auto& io = *ctx->streams;
+    const auto& id = object(args[0]).text;
+    if (op == CV_StdWsConnect) {
+        if (io.streams.size() >= net::maxConnections)
+            throw std::runtime_error("connection limit reached");
+        auto stream = std::make_unique<net::Stream>();
+        stream->browser = std::make_unique<net::BrowserSocket>(id, strings(args[1]),
+                                                               object(args[2]).text);
+        stream->owner = activeTask(ctx);
+        return add(io, std::move(stream));
+    }
+    if (op == CV_StdTcpConnect || op == CV_StdTcpListen || op == CV_StdTcpAccept)
+        throw std::runtime_error("a browser only supports WebSocket clients");
+    auto it = io.streams.find(id);
+    if (it == io.streams.end()) throw std::runtime_error("connection closed");
+    auto& stream = *it->second;
+    std::optional<net::Strings> reply;
+    switch (op) {
+    case CV_StdWsHandshake:
+        if (net::Clock::now() - stream.started > 30s) throw std::runtime_error("timeout");
+        reply = stream.browser->handshake();
+        if (reply) {
+            stream.owner = nullptr;
+            reply->insert(reply->begin(), "ok");
+        }
+        break;
+    case CV_StdWsReceive: reply = stream.browser->receive(); break;
+    case CV_StdWsSend:
+        stream.browser->send(int(args[1].i), view(args[2]));
+        return {"ok"};
+    case CV_StdTcpFlush:
+        if (stream.browser->flushed()) return {"ok"};
+        break;
+    default: throw std::runtime_error("the connection uses WebSocket messages");
+    }
+    return reply ? std::move(*reply) : net::Strings{"pending"};
+}
+#endif
+[[maybe_unused]] net::Strings perform(CvContext* ctx, CvBuiltin op, const CvValue* args) {
     auto& io = *ctx->streams;
     const auto& id = object(args[0]).text;
     auto address = [&](int64_t port, int64_t lowest) {
@@ -289,7 +335,11 @@ CvValue streamBuiltin(CvContext* ctx, CvBuiltin op, const CvValue* args) {
     }
     net::Strings result;
     try {
+#ifdef __EMSCRIPTEN__
+        result = performInBrowser(ctx, op, args);
+#else
         result = perform(ctx, op, args);
+#endif
     } catch (const std::runtime_error& e) {
         // A failed transfer leaves the byte stream in an unknown state.
         if (op == CV_StdTcpRead || op == CV_StdTcpFlush || op == CV_StdWsHandshake ||

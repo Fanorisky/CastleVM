@@ -325,9 +325,10 @@ const char* findStackLimit() {
 #if defined(__EMSCRIPTEN__)
     low = reinterpret_cast<char*>(emscripten_stack_get_end());
 #elif defined(_WIN32)
-    ULONG_PTR first = 0, last = 0;
-    GetCurrentThreadStackLimits(&first, &last);
-    low = reinterpret_cast<char*>(first);
+    // The whole reserved stack is one allocation.
+    MEMORY_BASIC_INFORMATION region{};
+    if (VirtualQuery(&region, &region, sizeof region))
+        low = static_cast<char*>(region.AllocationBase);
 #elif defined(__APPLE__)
     const auto self = pthread_self();
     low = static_cast<char*>(pthread_get_stackaddr_np(self)) - pthread_get_stacksize_np(self);

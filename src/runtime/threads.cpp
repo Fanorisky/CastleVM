@@ -1,11 +1,15 @@
 #include "threads.hpp"
 #include "network.hpp"
 #include "values.hpp"
+#include <algorithm>
 #include <condition_variable>
 #include <deque>
 #include <iostream>
 #include <thread>
 #include <utility>
+#ifdef __EMSCRIPTEN__
+#include "browser.hpp"
+#endif
 #if !defined(__EMSCRIPTEN__) || defined(__EMSCRIPTEN_PTHREADS__)
 #define CASTLE_THREADS 1
 #include <pthread.h>
@@ -378,6 +382,9 @@ void stopThreads(CvContext& ctx) {
 void waitForEvent(CvContext& ctx) {
     constexpr auto limit = std::chrono::milliseconds(1);
     if (!ctx.threads) {
+#ifdef __EMSCRIPTEN__
+        if (net::pausePage(1)) return;
+#endif
         std::this_thread::sleep_for(limit);
         return;
     }
@@ -404,6 +411,9 @@ void sleepFor([[maybe_unused]] CvContext& ctx, int64_t milliseconds) {
         checkStopped(ctx);
         return;
     }
+#endif
+#ifdef __EMSCRIPTEN__
+    if (net::pausePage(int(std::clamp<int64_t>(milliseconds, 0, INT32_MAX)))) return;
 #endif
     std::this_thread::sleep_for(std::chrono::milliseconds(milliseconds));
 }
