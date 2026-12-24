@@ -13,6 +13,19 @@
 #include <iostream>
 #include <limits>
 #include <sstream>
+#if defined(__EMSCRIPTEN__)
+#include <emscripten/stack.h>
+#elif defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#else
+#include <pthread.h>
+#endif
 
 using namespace rook;
 static_assert(sizeof(float) == 4 && std::numeric_limits<float>::is_iec559);
@@ -30,6 +43,7 @@ CvValue rook::detail::stringValue(CvContext* ctx, std::string text) {
         ctx->stringBytes += text.size();
     }
     auto v = ctx->allocate(CV_STRING);
+    ctx->freshBytes += text.size();
     object(v).text = std::move(text);
     return v;
 }
@@ -164,11 +178,29 @@ HeapObject* activeTask(CvContext* ctx) {
 }
 } // namespace rook::detail
 
+namespace {
+// Keep small backing stores for the next value, with no outgoing references,
+// class metadata or contents. Free one more object when the heap cannot use them
+// all before the next collection.
+std::unique_ptr<HeapObject> recycle(CvContext& ctx) {
+    auto& garbage = ctx.garbage;
+    if (garbage.empty()) return nullptr;
+    auto ptr = std::move(garbage.back());
+    garbage.pop_back();
+    if (!garbage.empty() && ctx.heap.size() + garbage.size() > ctx.threshold) garbage.pop_back();
+    ptr->values.clear();
+    ptr->text.clear();
+    ptr->bytes.clear();
+    ptr->cls = -1;
+    return ptr;
+}
+} // namespace
 CvValue CvContext::allocate(CvTag tag) {
     if (options.profile) ++metrics.allocations;
-    if (!inNative && heap.size() >= threshold) collect();
-    auto& ptr = spareCount ? heap.emplace_back(std::move(spareObjects[--spareCount]))
-                           : heap.emplace_back(std::make_unique<HeapObject>());
+    if (!inNative && needsCollection()) collect();
+    auto spare = recycle(*this);
+    auto& ptr = heap.emplace_back(std::move(spare));
+    if (!ptr) ptr = std::make_unique<HeapObject>();
     CvValue v;
     v.tag = tag;
     v.obj = ptr.get();
@@ -182,6 +214,7 @@ void CvContext::collect(const CvValue* arguments, size_t count) {
     const size_t before = measure ? heap.size() : 0;
     auto& work = markWork;
     work.clear();
+    size_t liveBytes = 0;
     auto mark = [&](CvValue v) {
         if (!detail::managed(v.tag)) return;
         auto& o = object(v);
@@ -199,6 +232,7 @@ void CvContext::collect(const CvValue* arguments, size_t count) {
     while (!work.empty()) {
         auto* o = work.back();
         work.pop_back();
+        liveBytes += o->text.capacity() + o->bytes.capacity();
         for (auto v : o->values)
             mark(v);
     }
@@ -212,23 +246,21 @@ void CvContext::collect(const CvValue* arguments, size_t count) {
     if (!suspended.empty()) std::erase_if(suspended, expired);
     if (!awaiting.empty()) std::erase_if(awaiting, expired);
     std::erase_if(heap, [&](auto& ptr) {
-        if (ptr->marked) return false;
-        // Keep small backing stores for subsequent values, with no outgoing
-        // references, class metadata, string contents or oversized capacity.
-        if (spareCount < spareObjects.size() && ptr->values.capacity() <= 16 &&
-            ptr->text.capacity() <= 64 && ptr->bytes.capacity() <= 64) {
-            ptr->values.clear();
-            ptr->text.clear();
-            ptr->bytes.clear();
-            ptr->cls = -1;
-            spareObjects[spareCount++] = std::move(ptr);
+        if (ptr->marked) {
+            ptr->marked = false;
+            return false;
         }
+        // Return large backing stores to the system at once.
+        if (ptr->values.capacity() > 16 || ptr->text.capacity() > 64 || ptr->bytes.capacity() > 64)
+            ptr.reset();
+        else
+            garbage.push_back(std::move(ptr));
         return true;
     });
     if (work.capacity() > 4096) std::vector<HeapObject*>().swap(work);
-    for (auto& ptr : heap)
-        ptr->marked = false;
     threshold = std::max(size_t(256), heap.size() * 2);
+    freshBytes = 0;
+    byteThreshold = std::max(size_t(32 * 1024 * 1024), liveBytes);
     if (measure) {
         const double pauseMs =
             std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started)
@@ -242,7 +274,12 @@ void CvContext::collect(const CvValue* arguments, size_t count) {
 }
 std::string CvContext::trace() const {
     std::ostringstream out;
+    constexpr size_t newest = 24, oldest = 8;
     for (auto it = stack.rbegin(); it != stack.rend(); ++it) {
+        if (size_t(it - stack.rbegin()) == newest && stack.size() > newest + oldest) {
+            out << "\n  ... " << stack.size() - newest - oldest << " more calls";
+            it = stack.rend() - oldest;
+        }
         auto l = it->loc;
         const std::string_view name = module.functions[it->fn].name;
         auto operation = detail::taskName(name, ".resume");
@@ -277,12 +314,52 @@ void CvContext::finish() {
         std::cerr << s.calls << "\t" << s.instructions << "\t" << s.seconds * 1000 << "\t"
                   << module.functions[id].name << "\n";
 }
+namespace {
+// Compiled code also uses the machine stack. Keep room for the runtime, a native
+// callback and error handling below its end.
+constexpr size_t stackReserve = 192 * 1024;
+
+// The lowest usable address of the current thread's stack, or null when unknown.
+const char* findStackLimit() {
+    char* low = nullptr;
+#if defined(__EMSCRIPTEN__)
+    low = reinterpret_cast<char*>(emscripten_stack_get_end());
+#elif defined(_WIN32)
+    ULONG_PTR first = 0, last = 0;
+    GetCurrentThreadStackLimits(&first, &last);
+    low = reinterpret_cast<char*>(first);
+#elif defined(__APPLE__)
+    const auto self = pthread_self();
+    low = static_cast<char*>(pthread_get_stackaddr_np(self)) - pthread_get_stacksize_np(self);
+#elif defined(__linux__)
+    pthread_attr_t attributes;
+    if (!pthread_getattr_np(pthread_self(), &attributes)) {
+        void* address = nullptr;
+        size_t size = 0;
+        if (!pthread_attr_getstack(&attributes, &address, &size))
+            low = static_cast<char*>(address);
+        pthread_attr_destroy(&attributes);
+    }
+#endif
+    return low ? low + stackReserve : nullptr;
+}
+bool machineStackFits(const CvContext& ctx, size_t frames) {
+    // Shallow calls always fit, so small stacks keep working as before.
+    if (ctx.stack.size() + frames <= 256) return true;
+#if defined(__EMSCRIPTEN__)
+    // The engine keeps its own call stack, which it does not report.
+    if (ctx.stack.size() + frames > 1024) return false;
+#endif
+    return static_cast<const char*>(__builtin_frame_address(0)) > ctx.stackLimit;
+}
+} // namespace
 int cv_stack_fits(const CvContext* ctx, size_t frames, size_t registers) {
-    return ctx->stackFits(frames, registers);
+    return ctx->stackFits(frames, registers) && machineStackFits(*ctx, frames);
 }
 CvValue* cv_enter(CvContext* ctx, int fn, const CvValue* args) {
     auto& f = ctx->module.functions[fn];
-    if (!ctx->canEnter(fn)) throw std::runtime_error("stack overflow");
+    if (ctx->stack.empty()) ctx->stackLimit = findStackLimit();
+    if (!ctx->canEnter(fn) || !machineStackFits(*ctx, 1)) throw std::runtime_error("stack overflow");
     detail::checkStopped(*ctx);
     Frame frame{fn, {}, ctx->registerCache.take(f.registers), {}};
     if (f.params) std::copy_n(args, f.params, frame.regs.get());
@@ -329,6 +406,7 @@ CvValue cv_bytes(CvContext* c, size_t size, const uint8_t* data) {
     if (size && !data) throw std::runtime_error("missing byte data");
     auto value = c->allocate(CV_BYTES);
     if (size) detail::object(value).bytes.assign(data, data + size);
+    c->freshBytes += size;
     return value;
 }
 const uint8_t* cv_bytes_data(CvValue value) {

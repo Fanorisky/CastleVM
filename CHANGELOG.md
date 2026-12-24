@@ -11,6 +11,8 @@
 ## 1.3.0 (unreleased)
 
 - Add builtins for value hashing, text, math, directory listings, file copies, standard input, timers, SHA-256, HMAC, secure random bytes, Base64, and hexadecimal. They need RBC 9. The writer emits RBC 9 and the loader accepts RBC 1 through 9.
+- Allow 4,096 nested calls instead of 256, or another number with `Options::maxFrames`. Compiled code also checks the machine stack and reports a stack overflow before it ends. Long traces show the newest 24 and oldest 8 calls.
+- Shorten garbage collection pauses to about a third by freeing unreachable objects during later allocations. Large texts and byte sequences now count toward the next collection, so programs that create many of them use less memory.
 
 ## 1.2.0 (unreleased)
 

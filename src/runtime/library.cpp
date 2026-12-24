@@ -233,7 +233,7 @@ CvValue someBytes(CvContext* ctx, std::span<const uint8_t> data) {
         bool previous;
         ~Restore() { ctx->inNative = previous; }
     } restore{ctx, ctx->inNative};
-    if (!ctx->inNative && ctx->heap.size() >= ctx->threshold) ctx->collect();
+    if (!ctx->inNative && ctx->needsCollection()) ctx->collect();
     ctx->inNative = true;
     auto item = bytesValue(ctx, data);
     return cv_array(ctx, 1, &item);

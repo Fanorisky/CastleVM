@@ -690,7 +690,7 @@ void frames() {
     auto* nested = cv_enter(&ctx, 1, nullptr);
     nested[2] = cv_array(&ctx, 0, nullptr);
     require(outer != nested && ctx.slots == 8, "overlapping frames");
-    require(cv_stack_fits(&ctx, 254, 4194296) && !cv_stack_fits(&ctx, 255, 0) &&
+    require(cv_stack_fits(&ctx, 4094, 4194296) && !cv_stack_fits(&ctx, 4095, 0) &&
                 !cv_stack_fits(&ctx, 1, 4194297) && !cv_stack_fits(&ctx, SIZE_MAX, SIZE_MAX),
             "native frame headroom");
     cv_leave(&ctx, cv_void());
@@ -712,10 +712,10 @@ void frames() {
     auto* large = cv_enter(&ctx, 2, nullptr);
     require(large[2047].tag == CV_VOID, "large frame not initialized");
     cv_leave(&ctx, cv_void());
-    for (int i = 0; i < 256; ++i)
+    for (int i = 0; i < 4096; ++i)
         cv_enter(&ctx, 3, nullptr);
     reject([&] { cv_enter(&ctx, 3, nullptr); }, "stack overflow");
-    for (int i = 0; i < 256; ++i)
+    for (int i = 0; i < 4096; ++i)
         cv_leave(&ctx, cv_void());
     ctx.collect();
     require(ctx.slots == 0 && ctx.heap.empty(), "dirty stack after recursion");
@@ -794,14 +794,14 @@ void heap() {
     ctx.stack.clear();
     ctx.collect();
     require(ctx.heap.empty(), "unreachable cycle");
-    require(ctx.spareCount == 2, "small objects were not recycled");
+    require(ctx.garbage.size() == 2, "small objects were not recycled");
     auto reused = cv_array(&ctx, 0, nullptr);
     auto* data = static_cast<HeapObject*>(reused.obj);
     require(data->cls == -1 && data->text.empty() && data->values.empty() && ctx.heap.size() == 1,
             "old string contents survived recycling");
     auto fresh = cv_string(&ctx, "fresh");
     data = static_cast<HeapObject*>(fresh.obj);
-    require(data->values.empty() && data->text == "fresh" && ctx.spareCount == 0,
+    require(data->values.empty() && data->text == "fresh" && ctx.garbage.empty(),
             "reused array retained a child");
     ctx.collect();
     CvContext large;
@@ -810,15 +810,22 @@ void heap() {
     for (int i = 0; i < 100; ++i)
         cv_push(array, cv_int(i));
     large.collect();
-    require(!large.spareCount, "large backing stores were retained");
+    require(large.garbage.empty(), "large backing stores were retained");
     large.inNative = true;
     for (int i = 0; i < 400; ++i)
         cv_new(&large, 7, 0, nullptr);
     large.inNative = false;
     large.collect();
-    require(large.heap.empty() && large.spareCount == large.spareObjects.size(), "recycling limit");
+    require(large.heap.empty() && large.garbage.size() == 400, "recycled objects");
     auto empty = cv_array(&large, 0, nullptr);
     require(static_cast<HeapObject*>(empty.obj)->cls == -1, "reused class metadata");
+
+    CvContext text;
+    const std::string megabyte(1024 * 1024, 'x');
+    for (int i = 0; i < 200; ++i) {
+        cv_string(&text, megabyte.c_str());
+        require(text.heap.size() <= 33, "large text did not trigger a collection");
+    }
 }
 void gcProfile() {
     CvContext profile;
