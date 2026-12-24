@@ -4,6 +4,10 @@
 
 namespace rook::detail {
 CvValue stringValue(CvContext*, std::string);
+// A binding stays at its address until the context stops its plugins.
+const Binding& binding(CvContext*, const char* name);
+CvValue invoke(CvContext*, const Binding&, const char* name, CvTag result, const CvValue* args,
+               int count);
 CvValue applicationBuiltin(CvContext*, CvBuiltin, const CvValue*);
 inline bool managed(CvTag tag) {
     return tag == CV_STRING || tag == CV_ARRAY || tag == CV_OBJECT || tag == CV_BYTES ||

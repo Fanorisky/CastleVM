@@ -19,7 +19,11 @@ class VM {
     std::unique_ptr<Debugger> debugger;
     struct PendingReload;
     std::unique_ptr<PendingReload> pending;
-    template <bool observed> CvValue call(int id, const CvValue* args);
+    struct Code;
+    std::unique_ptr<Code> code;
+    struct Position;
+    template <bool observed> CvValue execute(int entry);
+    template <bool observed> bool resume(Position& at, CvValue& output);
 
   public:
     explicit VM(Program, Options = {});

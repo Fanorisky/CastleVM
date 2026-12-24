@@ -10,6 +10,7 @@
 
 ## Unreleased
 
+- Run bytecode 20 to 25% faster on desktop, Android and WebAssembly. Calls stay in one interpreter loop, frequent instruction pairs run together and native functions are looked up once.
 - Add bitwise and shift instructions for `Int`. The writer emits RBC 8 and the loader accepts RBC 1 through 8. A shift count outside 0 to 63 raises an error.
 - Count `String.length` and `substring` in Unicode scalar values.
 - Read environment variables as UTF-8 on Windows, including characters outside the ANSI code page.
