@@ -103,16 +103,19 @@ WebSocket::WebSocket(const Url& url, const Strings& headers, Buffer& output) : c
 std::optional<Strings> WebSocket::handshake(const Strings& protocols, Buffer& input,
                                             Buffer& output) {
     if (joined) throw std::runtime_error("handshake already finished");
-    const auto end = input.view().find("\r\n\r\n");
-    if (end == std::string_view::npos ? input.size() > maxHandshake : end + 4 > maxHandshake)
-        throw std::runtime_error("handshake too large");
-    if (end == std::string_view::npos) return std::nullopt;
-    Message request(!client, false, true);
-    const auto head = input.take(end + 4);
-    if (!request.read(head.data(), head.size())) throw std::runtime_error("invalid handshake");
-    auto reply = client ? confirm(request) : accept(request, protocols, output);
-    joined = true;
-    return reply;
+    for (;;) {
+        const auto end = input.view().find("\r\n\r\n");
+        if (end == std::string_view::npos ? input.size() > maxHandshake : end + 4 > maxHandshake)
+            throw std::runtime_error("handshake too large");
+        if (end == std::string_view::npos) return std::nullopt;
+        Message message(!client, false, true);
+        const auto head = input.take(end + 4);
+        // An interim response such as 103 precedes the final one.
+        if (!message.read(head.data(), head.size())) continue;
+        auto reply = client ? confirm(message) : accept(message, protocols, output);
+        joined = true;
+        return reply;
+    }
 }
 Strings WebSocket::accept(Message& request, const Strings& protocols, Buffer& output) {
     auto parts = request.take();
@@ -180,6 +183,8 @@ void WebSocket::send(int opcode, std::string_view payload, Buffer& output) {
         if (opcode == Close) return;
         throw std::runtime_error("connection is closing");
     }
+    if (opcode >= Close && payload.size() > 125)
+        throw std::runtime_error("control message exceeds 125 bytes");
     if (payload.size() > maxMessage) throw std::runtime_error("message exceeds 16 MiB");
     frame(opcode, payload, output);
     closeSent = opcode == Close;

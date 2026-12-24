@@ -130,7 +130,8 @@ Message::Message(bool server, bool isHead, bool upgraded) : head(isHead), upgrad
             }
             if (!hosts && p->http_minor) return -1;
         }
-        if (self(p).upgrade) {
+        const bool interim = p->type == HTTP_RESPONSE && p->status_code < 200 && p->status_code != 101;
+        if (self(p).upgrade && !interim) {
             self(p).complete = true;
             return int(HPE_PAUSED);
         }

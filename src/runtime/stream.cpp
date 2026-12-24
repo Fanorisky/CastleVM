@@ -101,7 +101,7 @@ struct Stream {
     }
     // Runs an extraction on buffered input first, then once more after reading.
     template <class Extract>
-    Strings receive(Extract extract) {
+    Strings receive(Extract extract, bool delivered = false) {
         if (!open()) return {"pending"};
         auto reply = extract();
         if (!reply && fill()) reply = extract();
@@ -110,7 +110,7 @@ struct Stream {
         try {
             flush();
         } catch (const std::runtime_error&) {
-            if (!reply) throw;
+            if (!reply || delivered) throw;
         }
         return reply ? std::move(*reply) : Strings{"pending"};
     }
@@ -139,6 +139,9 @@ namespace detail {
 void releaseStreams(CvContext* ctx, HeapObject* task) {
     auto abandoned = [&](const auto& item) { return item.handle && !item.handle->marked; };
     auto& io = *ctx->streams;
+    if (!task)
+        for (auto& [id, stream] : io.streams)
+            if (stream->owner && !stream->owner->marked) stream->owner = nullptr;
     std::erase_if(io.streams, [&](const auto& entry) {
         return task ? entry.second->owner == task : abandoned(*entry.second);
     });
@@ -217,6 +220,8 @@ net::Strings perform(CvContext* ctx, CvBuiltin op, const CvValue* args) {
         if (!it->second.socket.accept(socket)) return {"pending"};
         if (it->second.credentials)
             stream->link.tls = net::Tls::open(socket, it->second.credentials, "");
+        else
+            stream->opened = true;
         auto peer = socket.peer();
         auto reply = add(io, std::move(stream));
         reply.push_back(std::move(peer));
@@ -244,15 +249,18 @@ net::Strings perform(CvContext* ctx, CvBuiltin op, const CvValue* args) {
         if (!stream.open() || !stream.flush()) return {"pending"};
         return {"ok"};
     case CV_StdWsHandshake: {
+        if (!stream.socket) {
+            stream.socket = std::make_unique<net::WebSocket>();
+            stream.started = net::Clock::now();
+        }
         if (net::Clock::now() - stream.started > 30s) throw std::runtime_error("timeout");
-        if (!stream.socket) stream.socket = std::make_unique<net::WebSocket>();
         if (!stream.open() || (stream.output.size() && !stream.flush())) return {"pending"};
         auto reply = stream.receive([&]() -> std::optional<net::Strings> {
             auto done = framed().handshake(strings(args[1]), stream.input, stream.output);
             if (!done && stream.ended)
                 throw std::runtime_error("connection closed during the handshake");
             return done;
-        });
+        }, true);
         if (stream.socket->open()) reply.insert(reply.begin(), "ok");
         return reply;
     }
