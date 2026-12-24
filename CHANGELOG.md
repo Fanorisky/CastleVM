@@ -8,7 +8,7 @@
 - Add plugin-aware entry points for the C embedding API and keep the original
   `CvHost` layout. Validate native arguments through garbage collection.
 
-## Unreleased
+## 1.2.0 (unreleased)
 
 - Run bytecode and compiled Rook on worker threads. Every worker has its own context and heap, and messages between them are copied. Compiled programs register their code with `cv_threads`.
 - Start child processes one at a time across threads, so that a child does not inherit another child's pipes.
