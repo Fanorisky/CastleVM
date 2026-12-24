@@ -1,6 +1,7 @@
 #include "rook/vm.hpp"
 #include "../runtime/values.hpp"
 #include "../runtime/plugin.hpp"
+#include "../runtime/threads.hpp"
 #include "rook/plugin_contract.hpp"
 #include <algorithm>
 #include <bit>
@@ -162,13 +163,30 @@ struct VM::Position {
     size_t next = 0;
     std::vector<Caller> callers{};
 };
-struct VM::Code {
-    std::vector<std::vector<Step>> functions;
-    std::vector<const Binding*> externals;
-    Code(const Program& p, bool pairs) : externals(p.externals.size()) {
-        functions.reserve(p.functions.size());
+// Everything execution reads. It never changes, so several threads can run it.
+struct VM::Image {
+    Program p;
+    std::vector<const char*> files;
+    std::vector<CvFunction> functions;
+    std::vector<int> copyClasses;
+    std::vector<CvClass> classes;
+    std::vector<std::vector<int>> dispatch;
+    std::vector<std::vector<Step>> code;
+    CvModule module() const { return {files.data(), functions.data(), classes.data()}; }
+    Image(Program program, bool pairs) : p(std::move(program)) {
+        for (auto& s : p.files)
+            files.push_back(s.c_str());
+        for (auto& f : p.functions) {
+            functions.push_back({f.name.c_str(), int(f.regs.size()), f.params});
+            copyClasses.push_back(p.recordCopy(f));
+        }
+        for (auto& c : p.classes) {
+            dispatch.push_back(p.dispatchTable(c));
+            classes.push_back({c.name.c_str(), c.methods.data(), dispatch.back().data()});
+        }
+        code.reserve(p.functions.size());
         for (auto& fn : p.functions) {
-            auto& steps = functions.emplace_back();
+            auto& steps = code.emplace_back();
             steps.reserve(fn.code.size());
             for (auto& ins : fn.code)
                 steps.push_back({int(ins.op), ins.a, ins.b, ins.c, ins.imm, ins.args.data(),
@@ -183,35 +201,43 @@ struct VM::Code {
         }
     }
 };
-VM::VM(Program program, Options opts) : p(std::move(program)) {
-    verify(p);
+struct VM::Worker final : rook::Worker {
+    VM vm;
+    Worker(std::shared_ptr<const Image> image, const Options& options)
+        : vm(std::move(image), options) {}
+    CvContext& context() override { return vm.ctx; }
+    void call(int function, const CvValue* args) override {
+        if (vm.ctx.options.limit) vm.execute<true>(function, args);
+        else vm.execute<false>(function, args);
+    }
+};
+namespace {
+// Debugging, profiling and limits count every instruction.
+bool counted(const Options& options) {
+    return options.debug || options.limit || options.profile;
+}
+} // namespace
+VM::VM(Program program, Options opts) {
+    verify(program);
     if (opts.headless && !opts.frames) opts.frames = 1;
     ctx.options = std::move(opts);
-    for (const auto& fn : p.externals)
+    for (const auto& fn : program.externals)
         if (fn.name.starts_with(plugin::prefix))
             cv_plugin_require(&ctx, fn.name.c_str(), plugin::signature(fn).c_str());
     if (ctx.options.debug) debugger = std::make_unique<Debugger>();
-    refreshMetadata();
+    install(std::make_shared<Image>(std::move(program), !counted(ctx.options)));
 }
-void VM::refreshMetadata() {
-    files.clear();
-    functions.clear();
-    copyClasses.clear();
-    classes.clear();
-    for (auto& s : p.files)
-        files.push_back(s.c_str());
-    for (auto& f : p.functions) {
-        functions.push_back({f.name.c_str(), int(f.regs.size()), f.params});
-        copyClasses.push_back(p.recordCopy(f));
-    }
-    dispatch.clear();
-    for (auto& c : p.classes) {
-        dispatch.push_back(p.dispatchTable(c));
-        classes.push_back({c.name.c_str(), c.methods.data(), dispatch.back().data()});
-    }
-    ctx.module = {files.data(), functions.data(), classes.data()};
-    // Debugging, profiling and limits count every instruction.
-    code = std::make_unique<Code>(p, !(debugger || ctx.options.limit || ctx.options.profile));
+VM::VM(std::shared_ptr<const Image> shared, const Options& opts) {
+    ctx.options = opts;
+    install(std::move(shared));
+}
+void VM::install(std::shared_ptr<const Image> next) {
+    image = std::move(next);
+    ctx.module = image->module();
+    externals.assign(image->p.externals.size(), nullptr);
+    ctx.makeWorker = [shared = image](const Options& options) -> std::unique_ptr<rook::Worker> {
+        return std::make_unique<Worker>(shared, options);
+    };
 }
 VM::~VM() = default;
 void VM::bind(const std::string& name, CvNative callback, void* data) {
@@ -341,11 +367,11 @@ void VM::reloadAtFrame() {
         if (auto candidate = reload()) {
             pending.reset();
             verify(*candidate);
-            requireLayout(p, *candidate);
+            requireLayout(image->p, *candidate);
             pending = std::make_unique<PendingReload>(std::move(*candidate));
         } else if (!pending || std::chrono::steady_clock::now() < pending->retry)
             return;
-        if (auto blocked = blockedBy(p, pending->program, ctx); !blocked.empty()) {
+        if (auto blocked = blockedBy(image->p, pending->program, ctx); !blocked.empty()) {
             pending->retry = std::chrono::steady_clock::now() + std::chrono::milliseconds(250);
             // The main loop never leaves the stack, so report each candidate only once.
             if (!pending->reported)
@@ -353,9 +379,8 @@ void VM::reloadAtFrame() {
             pending->reported = true;
             return;
         }
-        p = std::move(pending->program);
+        install(std::make_shared<Image>(std::move(pending->program), !counted(ctx.options)));
         pending.reset();
-        refreshMetadata();
         std::cerr << "[rook] reloaded at frame boundary\n";
     } catch (const std::exception& e) {
         // The source no longer matches an older candidate.
@@ -367,13 +392,18 @@ int VM::run() {
     if (ctx.plugins) throw std::runtime_error("cannot reenter a running plugin VM");
     struct Shutdown {
         CvContext& ctx;
-        ~Shutdown() { detail::stopPlugins(ctx); }
+        ~Shutdown() {
+            detail::stopThreads(ctx);
+            detail::stopPlugins(ctx);
+        }
     } shutdown{ctx};
     try {
         detail::startPlugins(ctx);
-        bool observed = debugger || ctx.options.limit || ctx.options.profile;
-        code->externals.assign(p.externals.size(), nullptr);
-        CvValue result = observed ? execute<true>(p.entry) : execute<false>(p.entry);
+        externals.assign(image->p.externals.size(), nullptr);
+        const int entry = image->p.entry;
+        CvValue result = counted(ctx.options) ? execute<true>(entry, nullptr)
+                                              : execute<false>(entry, nullptr);
+        detail::stopThreads(ctx);
         ctx.finish();
         return result.tag == CV_INT ? int(result.i) : 0;
     } catch (const std::exception& e) {
@@ -386,22 +416,22 @@ int VM::run() {
 #else
 #define CASTLE_INLINE
 #endif
-template <bool observed> CvValue VM::execute(int entry) {
+template <bool observed> CvValue VM::execute(int entry, const CvValue* args) {
     ctx.stack.reserve(256);
     Position at{entry};
     at.callers.reserve(64);
-    cv_enter(&ctx, entry, nullptr);
+    cv_enter(&ctx, entry, args);
     CvValue result = cv_void();
     // A WebAssembly engine only switches to optimized code when a function is entered,
     // so a program has to leave the loop now and then.
-    while (!resume<observed>(at, result)) {}
+    while (!resume<observed>(at, result)) detail::checkStopped(ctx);
     return result;
 }
 template <bool observed> bool VM::resume(Position& at, CvValue& output) {
     auto& callers = at.callers;
     int function = at.function;
     auto* r = ctx.stack.back().regs.get();
-    const Step* steps = code->functions[function].data();
+    const Step* steps = image->code[function].data();
     const Step* next = steps + at.next;
     const Step* step = next;
     int budget = 20000;
@@ -451,7 +481,7 @@ template <bool observed> bool VM::resume(Position& at, CvValue& output) {
             auto* args = gather();
             r = cv_enter(&ctx, target, args);
         } else {
-            const auto& fn = functions[target];
+            const auto& fn = image->functions[target];
             if (!ctx.canEnter(target)) throw std::runtime_error("stack overflow");
             auto block = ctx.registerCache.take(fn.registers);
             auto* registers = block.get();
@@ -465,14 +495,14 @@ template <bool observed> bool VM::resume(Position& at, CvValue& output) {
         }
         callers.push_back({function, destination, size_t(next - steps)});
         function = target;
-        next = steps = code->functions[target].data();
+        next = steps = image->code[target].data();
     };
     try {
         while (true) {
             step = next++;
             if constexpr (observed) {
                 ctx.tick(*step->loc);
-                if (debugger) debugger->visit(p, ctx, *step->loc);
+                if (debugger) debugger->visit(image->p, ctx, *step->loc);
             } else {
                 ++ticks;
             }
@@ -492,7 +522,7 @@ template <bool observed> bool VM::resume(Position& at, CvValue& output) {
                 r[a] = cv_bool(int(k));
                 break;
             case int(Op::String):
-                r[a] = cv_string(&ctx, p.strings[k].c_str());
+                r[a] = cv_string(&ctx, image->p.strings[k].c_str());
                 break;
             case int(Op::Move):
                 move();
@@ -605,7 +635,7 @@ template <bool observed> bool VM::resume(Position& at, CvValue& output) {
                 if constexpr (observed) {
                     cv_leave(&ctx, value);
                 } else {
-                    const size_t size = functions[function].registers;
+                    const size_t size = image->functions[function].registers;
                     ctx.slots -= size;
                     ctx.registerCache.put(size, ctx.stack.back().regs);
                     ctx.stack.pop_back();
@@ -618,7 +648,7 @@ template <bool observed> bool VM::resume(Position& at, CvValue& output) {
                 const auto caller = callers.back();
                 callers.pop_back();
                 function = caller.function;
-                steps = code->functions[function].data();
+                steps = image->code[function].data();
                 next = steps + caller.next;
                 r = ctx.stack.back().regs.get();
                 if (caller.result >= 0) r[caller.result] = value;
@@ -660,20 +690,20 @@ template <bool observed> bool VM::resume(Position& at, CvValue& output) {
                     const auto receiver = r[step->args[0]];
                     target = step->op == int(Op::Dispatch)
                                  ? cv_dispatch(&ctx, receiver, target)
-                                 : classes[detail::object(receiver).cls].methods[target];
+                                 : image->classes[detail::object(receiver).cls].methods[target];
                 }
                 if constexpr (!observed) {
-                    const int cls = copyClasses[target];
+                    const int cls = image->copyClasses[target];
                     if (cls >= 0 && ctx.canEnter(target)) {
                         const auto source = r[step->args[0]];
-                        const auto count = p.classes[cls].fields.size();
+                        const auto count = image->p.classes[cls].fields.size();
                         if (source.tag == CV_OBJECT && source.obj &&
                             static_cast<HeapObject*>(source.obj)->values.size() >= count) {
                             // The caller still roots the source during allocation. The
                             // copy is a distinct object, even when identity is observed.
                             auto& fields = static_cast<HeapObject*>(source.obj)->values;
                             const auto copy = cv_new(&ctx, cls, int(count), fields.data());
-                            ticks += p.functions[target].code.size();
+                            ticks += image->p.functions[target].code.size();
                             if (a >= 0) r[a] = copy;
                             break;
                         }
@@ -689,15 +719,15 @@ template <bool observed> bool VM::resume(Position& at, CvValue& output) {
                 if (reload && k == CV_Present) {
                     const auto position = next - steps;
                     reloadAtFrame();
-                    steps = code->functions[function].data();
+                    steps = image->code[function].data();
                     next = steps + position;
                 }
                 break;
             }
             case int(Op::External): {
                 publish();
-                const auto* name = p.externals[k].name.c_str();
-                auto& target = code->externals[k];
+                const auto* name = image->p.externals[k].name.c_str();
+                auto& target = externals[k];
                 if (!target) target = &detail::binding(&ctx, name);
                 const auto result =
                     detail::invoke(&ctx, *target, name, step->result, gather(), step->count);
@@ -708,7 +738,7 @@ template <bool observed> bool VM::resume(Position& at, CvValue& output) {
                 r[a] = cv_new(&ctx, int(k), step->count, gather());
                 break;
             case int(Op::Extend):
-                r[a] = cv_extend(r[b], p.classes[k].base, int(k), step->count, gather());
+                r[a] = cv_extend(r[b], image->p.classes[k].base, int(k), step->count, gather());
                 break;
             case int(Op::Array):
                 r[a] = cv_array(&ctx, step->count, gather());
