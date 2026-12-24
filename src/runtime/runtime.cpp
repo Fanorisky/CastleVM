@@ -1,5 +1,6 @@
 #include "values.hpp"
 #include "network.hpp"
+#include "regex.hpp"
 #include "plugin.hpp"
 #include "rook/plugin_contract.hpp"
 #include "rook/host.hpp"
@@ -151,6 +152,7 @@ HeapObject* taskReceiver(CvContext* ctx, const Frame& frame, std::string_view me
 void releaseTask(CvContext* ctx, HeapObject* task) {
     releaseProcesses(ctx, task);
     releaseHttp(ctx, task);
+    if (ctx->streams) releaseStreams(ctx, task);
     ctx->suspended.erase(task);
     ctx->awaiting.erase(task);
 }
@@ -201,6 +203,7 @@ void CvContext::collect(const CvValue* arguments, size_t count) {
     // Sweep each weak registry once, while all marks are still readable.
     if (processes) detail::releaseProcesses(this, nullptr);
     if (network) detail::releaseHttp(this, nullptr);
+    if (streams) detail::releaseStreams(this, nullptr);
     if (plugins) detail::collectPlugins(*this);
     auto expired = [](const auto& item) { return item.first && !item.first->marked; };
     if (!suspended.empty()) std::erase_if(suspended, expired);
@@ -580,18 +583,25 @@ CvValue cv_builtin(CvContext* c, int op, const CvValue* a) {
     case CV_HeapSize:
         return cv_int(c->heap.size());
     default:
-        if (op >= CV_StdProcessStart && op <= CV_StdHttpClose) {
-            auto reply = op >= CV_StdHttpStart ? detail::httpBuiltin(c, CvBuiltin(op), a)
+        const bool stream = op >= CV_StdTcpConnect && op <= CV_StdWsSend;
+        if (stream || (op >= CV_StdProcessStart && op <= CV_StdHttpClose)) {
+            auto reply = stream ? detail::streamBuiltin(c, CvBuiltin(op), a)
+                         : op >= CV_StdHttpStart ? detail::httpBuiltin(c, CvBuiltin(op), a)
                                                : detail::processBuiltin(c, CvBuiltin(op), a);
             // A transport failure is a handled Result. Capture the calling task
             // before returning it, without printing URLs, argv or other payloads.
             if (c->options.profile && reply.tag == CV_ARRAY &&
                 object(detail::item(reply, 0)).text == "error") {
-                const char* name = op >= CV_StdHttpStart ? "HTTP" : "process";
+                const char* name = op >= CV_StdWsConnect   ? "WebSocket"
+                                   : stream                 ? "TCP"
+                                   : op >= CV_StdHttpStart ? "HTTP"
+                                                           : "process";
                 std::cerr << "Castle async error: " << name << c->trace() << '\n';
             }
             return reply;
         }
+        if (op >= CV_StdRegexCompile && op <= CV_StdRegexReplace)
+            return detail::regexBuiltin(c, CvBuiltin(op), a);
         if (op >= CV_StdArgs && op <= CV_StdBytesFromRawString)
             return detail::applicationBuiltin(c, CvBuiltin(op), a);
         if (!c->platform) {
