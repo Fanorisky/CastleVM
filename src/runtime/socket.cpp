@@ -186,8 +186,16 @@ int Socket::listen(const std::string& host, int port) {
 bool Socket::accept(Socket& peer) {
     Handle client = ::accept(native(fd), nullptr, nullptr);
     // A peer that left before being accepted must not stop the listener.
-    if (client == invalidHandle && (pending() || lastError() == abortedCode)) return false;
-    peer.configure(stored(client));
+    if (client == invalidHandle) {
+        if (pending() || lastError() == abortedCode) return false;
+        fail("accept");
+    }
+    try {
+        peer.configure(stored(client));
+    } catch (const std::runtime_error&) {
+        // macOS accepts such a peer but refuses its socket options.
+        return false;
+    }
     return true;
 }
 std::string Socket::peer() const {
