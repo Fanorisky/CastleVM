@@ -12,6 +12,7 @@
 
 - Count `String.length` and `substring` in Unicode scalar values.
 - Read environment variables as UTF-8 on Windows, including characters outside the ANSI code page.
+- Keep a hot reload that is blocked by an active function or suspended coroutine and retry it at later frames. Rejection messages name the declaration that blocked the reload.
 
 ## 1.1.0
 
