@@ -14,13 +14,14 @@ A `rook::Program` contains typed registers, bytecode, and the metadata needed fo
 | RBC 4 | Yes | No | Binary32 literals, conversions, arithmetic, and comparisons |
 | RBC 5 | Yes | No | Application standard-library builtins |
 | RBC 6 | Yes | No | Managed Bytes values and process/file byte APIs |
-| RBC 7 | Yes | Yes | Task operations, nonblocking process and HTTP I/O, and TLS |
+| RBC 7 | Yes | No | Task operations, nonblocking process and HTTP I/O, and TLS |
+| RBC 8 | Yes | Yes | Bitwise and shift instructions for `Int` |
 
 `rook::load` verifies the input and records the file version in `Program::inputVersion`. The disassembler shows that version. Saving a loaded program writes the latest format and keeps its instructions.
 
 ## File layout
 
-The [codec](../src/vm/bytecode.cpp) writes little-endian integers. Table lengths and string byte lengths are unsigned 32-bit integers. Strings contain no trailing terminator or embedded NUL. The header for RBC 7 is `52 42 43 00 07 00 00 00`.
+The [codec](../src/vm/bytecode.cpp) writes little-endian integers. Table lengths and string byte lengths are unsigned 32-bit integers. Strings contain no trailing terminator or embedded NUL. The header for RBC 8 is `52 42 43 00 08 00 00 00`.
 
 | Section | Contents, in order |
 | --- | --- |
@@ -34,6 +35,10 @@ The [codec](../src/vm/bytecode.cpp) writes little-endian integers. Table lengths
 A slot stores a type and name. Arguments occupy the first registers. Instance methods receive `this` in register zero. A source location contains three 32-bit integers for the file index, line, and column. Each instruction has an 8-bit opcode, location, three 32-bit operands, a 64-bit immediate, and a list of argument registers.
 
 The ordinal positions in [program.hpp](../include/rook/program.hpp) and [builtins.inc](../include/rook/builtins.inc) are part of the format. Keep existing IDs stable when adding operations. An `Extend` instruction reads a base instance, appends the fields introduced by its subclass, and returns the same object with the new class ID. A mismatched runtime class stops execution.
+
+## Bitwise instructions
+
+`AndI`, `OrI`, `XorI`, `ShlI`, and `ShrI` read two `Int` registers. `ShrI` keeps the sign bit. A shift count outside 0 to 63 stops execution with an error.
 
 ## Floating-point values
 
@@ -80,7 +85,7 @@ For C++, call `rook::load` on a binary stream, construct [rook::VM](../include/r
 
 ## Native plugin hosts
 
-The [public plugin ABI](plugins.md) is independent of RBC. RBC 7 uses existing external table entries named `$plugin.component.export` and opaque `Handle<component.Kind>` types. The verifier checks these declarations before execution. Older files retain their ordinary external bindings. Every VM run owns a new instance of each registered plugin. Native code has the full privileges of its host.
+The [public plugin ABI](plugins.md) is independent of RBC. From RBC 7, programs use existing external table entries named `$plugin.component.export` and opaque `Handle<component.Kind>` types. The verifier checks these declarations before execution. Older files retain their ordinary external bindings. Every VM run owns a new instance of each registered plugin. Native code has the full privileges of its host.
 
 Use the additional `cv_run_file_with_plugins` or `cv_run_bytes_with_plugins` functions in [embed.h](../include/rook/embed.h) to supply plugin sources without changing `CvHost`. For example, register a linked plugin as follows.
 
