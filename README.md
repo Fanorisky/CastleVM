@@ -5,33 +5,69 @@
   </picture>
 </h1>
 
-CastleVM runs Rook bytecode (`.rbc`) and embeds in C11 and C++20 applications. The interpreter and native programs compiled by [Rook](https://github.com/Fanorisky/RookLang) share the same runtime for values, memory management, native calls, and stack traces.
+<p align="center">
+  <a href="https://github.com/Fanorisky/CastleVM/actions/workflows/ci.yml"><img src="https://github.com/Fanorisky/CastleVM/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI status"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="MIT license"></a>
+</p>
 
-[Runtime reference](docs/runtime.md) · [C host](examples/host.c) · [C++ bytecode example](examples/assemble.cpp) · [Changelog](CHANGELOG.md)
+<p align="center">
+  <a href="https://fanorisky.github.io/RookLang/">Rook website</a> ·
+  <a href="docs/runtime.md">Runtime reference</a> ·
+  <a href="docs/plugins.md">Plugin SDK</a> ·
+  <a href="examples">Examples</a> ·
+  <a href="CHANGELOG.md">Changelog</a>
+</p>
 
-## Build and run
+CastleVM is the virtual machine and runtime for the [Rook programming language](https://github.com/Fanorisky/RookLang). It runs Rook bytecode (`.rbc`) from the command line or inside your own C11 or C++20 application. The CastleVM toolkit includes:
 
-The standalone build requires CMake 3.20 or later, a C compiler, and a C++20 toolchain. The commands below use Ninja on Linux. The included example constructs a program directly through the C++ API, so you can test the VM without installing a Rook compiler.
+- **The `castlevm` command**, which runs, debugs, and profiles bytecode
+- **The interpreter**, which verifies a program before running it and can be embedded through a C or C++ API
+- **The runtime library**, shared with native programs compiled by Rook, with garbage collection, async tasks, files, processes, and HTTP with TLS
+- **The plugin SDK**, a stable C ABI for native extensions
+
+```c
+#include <rook/embed.h>
+#include <stdio.h>
+
+int main(void) {
+    CvHost host = {0};
+    host.instruction_limit = 1000000;
+    int result;
+    char error[512];
+    if (cv_run_file("hello.rbc", &host, &result, error, sizeof error)) {
+        fprintf(stderr, "%s\n", error);
+        return 1;
+    }
+    return result;
+}
+```
+
+This C program runs a bytecode file and stops it after a million VM instructions.
+
+## Building CastleVM
+
+You need a C11 and C++20 compiler, CMake 3.20 or newer, and Ninja. The [Mbed TLS and llhttp sources](cmake/vendor/README.md) are included, so the build works offline.
+
+### Build on Linux
+
+On Debian or Ubuntu:
 
 ```sh
+sudo apt install build-essential cmake ninja-build git
+git clone https://github.com/Fanorisky/CastleVM.git
+cd CastleVM
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j 2
-ctest --test-dir build --output-on-failure
 build/examples/castle_assemble build/hello.rbc
 build/castlevm build/hello.rbc
 ```
 
-The last command prints `Hello from CastleVM!`. To execute the same file inside a C application, run `build/examples/castle_host build/hello.rbc`.
+The last command prints `Hello from CastleVM!`. The [example](examples/assemble.cpp) writes the bytecode through the C++ API, so you don't need the Rook compiler to try the VM.
 
-The static runtime includes [Mbed TLS and llhttp](cmake/vendor/README.md).
-CMake verifies both source archives and builds offline.
+### Build on macOS and Windows
 
-### macOS and Windows
-
-On macOS use Homebrew GCC and Ninja. On Windows use a 64-bit MinGW-w64
-environment with GCC, CMake and Ninja. Run the same configure, build and
-test commands in that shell. Windows binaries use the MinGW runtime and do
-not depend on Cygwin. The CI workflow shows the complete toolchain setup for each OS.
+- **macOS:** install `gcc` and `ninja` with Homebrew. Set `CC` and `CXX` to the versioned Homebrew GCC and G++, then use the same CMake commands.
+- **Windows:** use a 64-bit MSYS2 MinGW-w64 shell with the GCC, CMake, and Ninja packages. Executables built this way use the MinGW runtime.
 
 ## Run bytecode
 
@@ -49,7 +85,7 @@ RBC 6 adds managed `Bytes` values for binary files and process output. RBC 7 add
 
 ## Embed the VM
 
-Install the headers, static libraries, executable, and CMake package into a local prefix.
+Install the headers, static libraries, executable, and CMake package into a local prefix, then build the [C host example](examples/host.c) against it:
 
 ```sh
 cmake --install build --prefix "$PWD/build/sdk"
@@ -58,22 +94,34 @@ cmake --build build/host
 build/host/castle_host build/hello.rbc
 ```
 
-For an existing CMake application, enable C++ in the project and link the exported target.
+In your own CMake project, enable C++ and link the exported target:
 
 ```cmake
 find_package(CastleVM 1.1 CONFIG REQUIRED)
 target_link_libraries(my_host PRIVATE CastleVM::castle)
 ```
 
-The [C API](include/rook/embed.h) accepts a file or an in-memory buffer. The [C++ API](include/rook/vm.hpp) also provides explicit program loading, per-instance bindings, and frame-boundary reload hooks. Link `CastleVM::castle_runtime` alone when integrating C generated by Rook.
+The [C API](include/rook/embed.h) accepts a file or an in-memory buffer. The [C++ API](include/rook/vm.hpp) adds explicit program loading, per-instance bindings, and hot reload. To link C code generated by Rook, use `CastleVM::castle_runtime` instead.
 
-## Graphics and audio
+### Graphics and audio
 
-The standalone VM has no SDL or libpng dependency. It can load the same bytecode format used for games. A program that calls a graphics, audio, or input built-in needs a platform provider. Use the [Castrel Engine SDK](https://github.com/Fanorisky/CastrelEngine) for those programs, including headless replays. A C++ host can supply its own provider through `rook::Options::platformFactory`.
+CastleVM has no SDL or libpng dependency. Programs that call graphics, audio, or input functions need a platform provider. The [Castrel Engine SDK](https://github.com/Fanorisky/CastrelEngine) includes one, and a C++ host can supply its own through `rook::Options::platformFactory`.
 
-## Development
+## Documentation
 
-The [test suite](tests) covers the wire format, register verification, host bindings, collection of reference cycles, platform lifetime, and CLI execution. Run the sanitizer configuration in a separate directory.
+- [Runtime reference](docs/runtime.md): bytecode format, verification, memory, hosts, and platform providers
+- [Native plugins](docs/plugins.md): the C ABI, value types, and resource ownership
+- [C host](examples/host.c): run a bytecode file from C
+- [C++ example](examples/assemble.cpp): build a program directly and save it as bytecode
+
+## Ecosystem
+
+- [Rook](https://github.com/Fanorisky/RookLang) is the language and compiler that produce CastleVM bytecode and native executables.
+- [Castrel Engine](https://github.com/Fanorisky/CastrelEngine) is a 2D and 3D game engine for Rook that provides graphics, audio, and input on top of CastleVM.
+
+## Contributing
+
+Run the [test suite](tests) with `ctest --test-dir build --output-on-failure`. To test with sanitizers, use a separate build directory:
 
 ```sh
 cmake -S . -B build-asan -G Ninja -DCMAKE_BUILD_TYPE=Debug \
@@ -82,14 +130,10 @@ cmake --build build-asan -j 2
 ctest --test-dir build-asan --output-on-failure
 ```
 
-Create source and Linux SDK archives with `tools/package.sh build dist` from a Release build. Verify them with `sha256sum -c` from the output directory using the generated checksum file.
+From a Release build, `tools/package.sh build dist` creates the source and Linux SDK archives with a checksum file, and `tools/plugin-sdk.sh dist` creates the plugin SDK.
 
-## License and security
+Report bugs through [GitHub issues](https://github.com/Fanorisky/CastleVM/issues) and vulnerabilities as described in [SECURITY.md](SECURITY.md).
 
-CastleVM is licensed under the [MIT license](LICENSE).
+## License
 
-See [SECURITY.md](SECURITY.md) for vulnerability reporting guidance.
-
-## Native plugins
-
-[Plugin SDK and lifetime contract](docs/plugins.md) covers the C ABI shared by the bytecode interpreter and generated C11 programs. Run `tools/plugin-sdk.sh dist` to package the header-only SDK.
+CastleVM is released under the [MIT license](LICENSE). The static runtime includes Mbed TLS 3.6.8 (Apache-2.0) and llhttp 9.5.0 (MIT).
