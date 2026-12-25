@@ -2,6 +2,9 @@
 #include "http.hpp"
 #include "transport.hpp"
 #include "values.hpp"
+#ifdef __EMSCRIPTEN__
+#include "browser.hpp"
+#endif
 #include <algorithm>
 #include <atomic>
 
@@ -23,6 +26,9 @@ struct Listener {
 struct Connection {
     Clock::time_point started = Clock::now();
     Transport link;
+#ifdef __EMSCRIPTEN__
+    std::unique_ptr<BrowserRequest> browser;
+#endif
     HeapObject* owner;
     std::string listener;
     Message message;
@@ -34,6 +40,10 @@ struct Connection {
           phase(Opening) {}
     Strings poll() {
         if (Clock::now() - started > 30s) throw std::runtime_error("timeout");
+#ifdef __EMSCRIPTEN__
+        auto reply = browser->response();
+        return reply ? std::move(*reply) : Strings{"pending"};
+#endif
         if (phase == Opening) {
             if (!link.open()) return {"pending"};
             phase = listener.empty() ? Sending : Receiving;
@@ -107,6 +117,10 @@ net::Strings headers(CvValue array) {
 net::Strings perform(CvContext* ctx, CvBuiltin op, const CvValue* args) {
     auto& io = *ctx->network;
     const auto& id = textOf(args[0]);
+#ifdef __EMSCRIPTEN__
+    if (op == CV_StdHttpListen || op == CV_StdHttpAccept)
+        throw std::runtime_error("a browser cannot run a server");
+#endif
     if (op == CV_StdHttpListen) {
         if (id.empty() || id.find('\0') != id.npos || args[1].i < 0 || args[1].i > 65535)
             throw std::runtime_error("invalid listen address");
@@ -136,12 +150,17 @@ net::Strings perform(CvContext* ctx, CvBuiltin op, const CvValue* args) {
             conn = std::make_unique<net::Connection>(activeTask(ctx), "", id == "HEAD");
             conn->output = net::request(id, url, headers(args[2]), bytesOf(args[3]));
             const auto& ca = textOf(args[4]);
+#ifdef __EMSCRIPTEN__
+            conn->browser = std::make_unique<net::BrowserRequest>(
+                id, textOf(args[1]), headers(args[2]), bytesOf(args[3]), ca);
+#else
             if (url.secure)
                 conn->link.tls =
                     net::Tls::open(conn->link.socket, net::clientCredentials(ca), url.host);
             else if (!ca.empty())
                 throw std::runtime_error("CA file requires https://");
             conn->link.connect(url.host, url.port);
+#endif
         } else {
             auto it = io.listeners.find(id);
             if (it == io.listeners.end()) throw std::runtime_error("listener closed");

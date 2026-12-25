@@ -20,6 +20,20 @@ class BrowserSocket {
     void send(int opcode, std::string_view payload);
     bool flushed() const;
 };
+// A request that the browser runs with fetch. It follows redirects, adds its own headers and
+// reads other sites only when they allow it.
+class BrowserRequest {
+    int id = 0;
+
+  public:
+    BrowserRequest(const std::string& method, const std::string& url, const Strings& headers,
+                   const std::vector<uint8_t>& body, const std::string& ca);
+    BrowserRequest(const BrowserRequest&) = delete;
+    BrowserRequest& operator=(const BrowserRequest&) = delete;
+    ~BrowserRequest();
+    // The status, body and header pairs after "ok", or nullopt until the response has arrived.
+    std::optional<Strings> response();
+};
 // Lets the page handle events when the build can suspend WebAssembly.
 bool pausePage(int milliseconds);
 } // namespace rook::net

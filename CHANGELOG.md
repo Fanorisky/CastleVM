@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Trust the certificates of Windows and Android in HTTPS and `wss` clients. They needed `SSL_CERT_FILE` or a CA file before. Connections on other systems share the parsed certificates.
+- Send HTTP requests of a browser build with `fetch`.
+
 ## 2.0.0 (2026-12-25)
 
 - Compile functions to machine code on x86-64 (Linux and Windows) and ARM64 (Linux and Android). The [Rook benchmarks](https://github.com/Fanorisky/RookLang/blob/main/benchmarks/RESULTS.md) list its speed. Debugging, profiling, instruction limits and other processors use the interpreter, and `--interpret` selects it.
