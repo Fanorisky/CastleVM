@@ -23,9 +23,16 @@ namespace rook {
 namespace {
 struct Channel;
 struct Parcel {
-    CvValue root = cv_void();
-    std::vector<std::unique_ptr<HeapObject>> objects;
-    std::vector<std::pair<HeapObject*, std::shared_ptr<Channel>>> channels;
+    // References between copies are indices, stored one higher so that zero is null.
+    struct Item {
+        CvHeader head{};
+        std::string text;
+        std::vector<uint8_t> bytes; // Byte data, or the elements of a numeric array.
+        std::vector<CvSlot> slots;
+    };
+    CvTag tag = CV_VOID;
+    std::vector<Item> items;
+    std::vector<std::pair<size_t, std::shared_ptr<Channel>>> channels;
 };
 struct Channel {
     std::deque<Parcel> items;
@@ -121,75 +128,153 @@ HeapObject* instance(CvValue v) {
 }
 Parcel pack(CvContext& ctx, CvValue root) {
     Parcel parcel;
-    std::unordered_map<const HeapObject*, HeapObject*> copies;
-    std::vector<std::pair<const HeapObject*, HeapObject*>> work;
-    auto copy = [&](CvValue v) {
-        if (!managed(v.tag)) return v;
-        if (v.tag == CV_HANDLE)
+    std::unordered_map<const HeapObject*, size_t> copies;
+    std::vector<std::pair<HeapObject*, size_t>> work;
+    auto copy = [&](CvSlot value, int tag) {
+        if (!managed(tag) || !value.obj) return value;
+        if (tag == CV_HANDLE)
             throw std::runtime_error("a native plugin handle cannot move to another thread");
-        auto* source = &object(v);
-        auto [entry, added] = copies.try_emplace(source);
+        auto* source = static_cast<HeapObject*>(value.obj);
+        auto [entry, added] = copies.try_emplace(source, parcel.items.size());
         if (added) {
             if (ctx.threads) {
                 if (ctx.threads->jobs.contains(source))
                     throw std::runtime_error("a worker handle cannot move to another thread");
                 if (auto it = ctx.threads->channels.find(source);
                     it != ctx.threads->channels.end())
-                    parcel.channels.emplace_back(nullptr, it->second);
+                    parcel.channels.emplace_back(entry->second, it->second);
             }
-            if (v.tag == CV_OBJECT && !source->values.empty() && source->values[0].tag == CV_INT &&
-                source->values[0].i > 0 &&
-                std::string_view(ctx.module.classes[source->cls].name).starts_with("$frame"))
-                throw std::runtime_error("a suspended task or coroutine cannot move to another thread");
-            auto& target = parcel.objects.emplace_back(std::make_unique<HeapObject>());
-            if (ctx.threads && ctx.threads->channels.contains(source))
-                parcel.channels.back().first = target.get();
-            entry->second = target.get();
-            work.emplace_back(source, target.get());
+            if (tag == CV_OBJECT) {
+                const auto& cls = ctx.module.classes[source->head.cls];
+                if (cls.count && cls.fields[0] == CV_INT && fields(source)[0].i > 0 &&
+                    std::string_view(cls.name).starts_with("$frame"))
+                    throw std::runtime_error(
+                        "a suspended task or coroutine cannot move to another thread");
+            }
+            parcel.items.emplace_back();
+            work.emplace_back(source, entry->second);
         }
-        v.obj = entry->second;
-        return v;
+        CvSlot reference;
+        reference.i = int64_t(entry->second) + 1;
+        return reference;
     };
-    parcel.root = copy(root);
+    parcel.tag = root.tag;
+    copy(slot(root), root.tag);
     while (!work.empty()) {
-        auto [source, target] = work.back();
+        auto [source, index] = work.back();
         work.pop_back();
-        target->cls = source->cls;
-        target->text = source->text;
-        target->bytes = source->bytes;
-        target->values.reserve(source->values.size());
-        for (auto v : source->values) target->values.push_back(copy(v));
+        Parcel::Item item;
+        item.head = source->head;
+        switch (source->head.kind) {
+        case CV_TEXT_CELL:
+            item.text = static_cast<TextCell*>(source)->text;
+            break;
+        case CV_BYTES_CELL:
+            item.bytes = static_cast<BytesCell*>(source)->bytes;
+            break;
+        case CV_ARRAY_CELL: {
+            const auto& array = *reinterpret_cast<CvArray*>(source);
+            const size_t count = size_t(array.length);
+            if (managed(array.head.elem)) {
+                item.slots.reserve(count);
+                for (size_t i = 0; i < count; ++i)
+                    item.slots.push_back(
+                        copy(static_cast<CvSlot*>(array.data)[i], array.head.elem));
+            } else if (count) {
+                auto* data = static_cast<uint8_t*>(array.data);
+                item.bytes.assign(data, data + count * elementSize(array.head.elem));
+            }
+            break;
+        }
+        default: {
+            const auto& cls = ctx.module.classes[source->head.cls];
+            item.slots.reserve(size_t(cls.count));
+            for (int i = 0; i < cls.count; ++i)
+                item.slots.push_back(copy(fields(source)[i], cls.fields[i]));
+        }
+        }
+        parcel.items[index] = std::move(item);
     }
     return parcel;
 }
 // The caller must store the result in a reachable place before the next allocation.
 CvValue adopt(CvContext& ctx, Parcel parcel) {
     auto& channels = threads(ctx).channels;
-    ctx.heap.reserve(ctx.heap.size() + parcel.objects.size());
-    for (auto& [handle, channel] : parcel.channels) channels.emplace(handle, std::move(channel));
-    for (auto& object : parcel.objects) ctx.heap.push_back(std::move(object));
-    return parcel.root;
+    std::vector<HeapObject*> cells;
+    cells.reserve(parcel.items.size());
+    // Taking cells from the heap directly never collects.
+    for (auto& item : parcel.items) {
+        void* memory;
+        switch (item.head.kind) {
+        case CV_TEXT_CELL:
+            ctx.heap.charge(item.text.size());
+            memory = new (ctx.heap.take(sizeof(TextCell), true))
+                TextCell{{{CV_TEXT_CELL, 0, 0, 0, 0}}, std::move(item.text)};
+            break;
+        case CV_BYTES_CELL:
+            ctx.heap.charge(item.bytes.size());
+            memory = new (ctx.heap.take(sizeof(BytesCell), true))
+                BytesCell{{{CV_BYTES_CELL, 0, 0, 0, 0}}, std::move(item.bytes)};
+            break;
+        case CV_ARRAY_CELL: {
+            const int tag = item.head.elem;
+            const size_t bytes =
+                managed(tag) ? item.slots.size() * sizeof(CvSlot) : item.bytes.size();
+            void* data = bytes ? ctx.heap.takeBuffer(bytes, tag) : nullptr;
+            if (bytes && !managed(tag)) std::copy_n(item.bytes.data(), bytes, static_cast<uint8_t*>(data));
+            const auto count = CvLength(bytes / elementSize(tag));
+            memory = ctx.heap.take(sizeof(CvArray));
+            *static_cast<CvArray*>(memory) = {
+                {CV_ARRAY_CELL, 0, uint8_t(tag), 0, 0}, count, data, count};
+            break;
+        }
+        default: {
+            const auto& cls = ctx.module.classes[item.head.cls];
+            memory = ctx.heap.take(sizeof(CvHeader) +
+                                   size_t(std::max(cls.reserve, 1)) * sizeof(CvSlot));
+            static_cast<HeapObject*>(memory)->head = {CV_OBJECT_CELL, 0, 0, 0, item.head.cls};
+        }
+        }
+        cells.push_back(static_cast<HeapObject*>(memory));
+    }
+    auto fix = [&](CvSlot value, int tag) {
+        if (managed(tag) && value.i) value.obj = cells[size_t(value.i - 1)];
+        return value;
+    };
+    for (size_t i = 0; i < cells.size(); ++i) {
+        const auto& slots = parcel.items[i].slots;
+        if (cells[i]->head.kind == CV_ARRAY_CELL) {
+            const auto& array = *reinterpret_cast<CvArray*>(cells[i]);
+            for (size_t j = 0; j < slots.size(); ++j)
+                static_cast<CvSlot*>(array.data)[j] = fix(slots[j], array.head.elem);
+        } else if (cells[i]->head.kind == CV_OBJECT_CELL) {
+            const auto* tags = ctx.module.classes[cells[i]->head.cls].fields;
+            for (size_t j = 0; j < slots.size(); ++j) fields(cells[i])[j] = fix(slots[j], tags[j]);
+        }
+    }
+    for (auto& [index, channel] : parcel.channels)
+        channels.emplace(cells[index], std::move(channel));
+    CvValue root;
+    root.tag = parcel.tag;
+    root.obj = cells.at(0);
+    return root;
 }
 static_assert(sizeof(std::atomic<int>) == sizeof(int) && std::atomic<int>::is_always_lock_free);
-constexpr int running = 0;
-thread_local const int* stopFlag = &running;
 struct NativeWorker final : Worker {
     CvContext ctx;
-    const CvCode* code;
-    NativeWorker(const CvModule& module, const CvCode* table, const Options& options)
-        : code(table) {
-        ctx.module = module;
+    const CvModule module;
+    const CvEntry* code;
+    std::vector<CvText> strings;
+    NativeWorker(const CvModule& module, std::vector<CvText> strings, const CvEntry* table,
+                 const Options& options)
+        : module(module), code(table), strings(std::move(strings)) {
         ctx.options = options;
+        ctx.load(this->module, this->strings.data(), this->strings.size());
     }
     CvContext& context() override { return ctx; }
-    void call(int function, const CvValue* args) override {
-        const auto previous =
-            std::exchange(stopFlag, reinterpret_cast<const int*>(ctx.stopping));
-        struct Restore {
-            const int* flag;
-            ~Restore() { stopFlag = flag; }
-        } restore{previous};
-        code[function](&ctx, args);
+    void call(int function, CvValue self) override {
+        ctx.enterThread();
+        code[function](&ctx, ctx.calls.get(), self.obj);
     }
 };
 void execute(Job& job, Parcel& outcome) {
@@ -197,8 +282,8 @@ void execute(Job& job, Parcel& outcome) {
     auto& ctx = worker->context();
     try {
         ctx.pinned = adopt(ctx, std::move(job.input));
-        worker->call(job.function, &ctx.pinned);
-        outcome = pack(ctx, item(ctx.pinned, 0));
+        worker->call(job.function, ctx.pinned);
+        outcome = pack(ctx, field(ctx.pinned, 0));
     } catch (const std::exception& error) {
         throw std::runtime_error(error.what() + ctx.trace());
     }
@@ -228,7 +313,7 @@ CvValue start(CvContext* ctx, CvValue handle) {
     own.reap();
     auto job = std::make_unique<Job>();
     job->hub = own.hub;
-    job->function = ctx->module.classes[self->cls].methods[0];
+    job->function = ctx->module.classes[self->head.cls].methods[0];
     job->input = pack(*ctx, handle);
     Options options = ctx->options;
     options.debug = options.profile = false;
@@ -241,6 +326,7 @@ CvValue start(CvContext* ctx, CvValue handle) {
     child.threads->root = false;
     child.makeWorker = ctx->makeWorker;
     child.stopping = &job->stop;
+    child.stop = reinterpret_cast<const int*>(&job->stop);
     // Give each worker its own reproducible random sequence.
     child.rng = ctx->rng ^ (0x9e3779b97f4a7c15ULL * ++own.started);
     {
@@ -298,7 +384,8 @@ CvValue poll(CvContext* ctx, CvValue handle, bool block) {
     own.jobs.erase(found);
     job->join();
     if (job->failed) return resultArray(ctx, false, std::move(job->error));
-    item(handle, 0) = adopt(*ctx, std::move(job->outcome));
+    const auto outcome = adopt(*ctx, std::move(job->outcome));
+    setField(handle, 0, outcome);
     return resultArray(ctx, true, "");
 }
 std::shared_ptr<Channel> channel(CvContext* ctx, CvValue handle) {
@@ -353,9 +440,10 @@ int receive(CvContext* ctx, CvValue handle, CvValue envelope, bool block) {
         source->items.pop_front();
     }
     // Equal classes guarantee equal field types.
-    if (instance(message.root)->cls != target->cls)
+    if (message.items.at(0).head.cls != target->head.cls)
         throw std::runtime_error("unexpected message type");
-    target->values = object(adopt(*ctx, std::move(message))).values;
+    auto* received = instance(adopt(*ctx, std::move(message)));
+    std::copy_n(fields(received), ctx->module.classes[target->head.cls].count, fields(target));
     return 1;
 }
 } // namespace
@@ -369,9 +457,9 @@ std::mutex& processLaunch() {
 }
 void releaseThreads(CvContext* ctx) {
     auto& own = *ctx->threads;
-    std::erase_if(own.channels, [](const auto& entry) { return !entry.first->marked; });
+    std::erase_if(own.channels, [&](const auto& entry) { return !ctx->heap.marked(entry.first); });
     std::erase_if(own.jobs, [&](auto& entry) {
-        if (entry.first->marked) return false;
+        if (ctx->heap.marked(entry.first)) return false;
         own.detached.push_back(std::move(entry.second));
         return true;
     });
@@ -475,16 +563,18 @@ void Job::run() noexcept {
 }
 } // namespace rook
 
-const int* cv_stop_flag() {
-    return rook::detail::stopFlag;
-}
 void cv_stop() {
     rook::detail::throwStopped();
 }
-void cv_threads(CvContext* ctx, const CvCode* checked, const CvCode* optimized) {
+void cv_threads(CvContext* ctx, const CvEntry* checked, const CvEntry* optimized) {
     // The checked code counts instructions for a limit.
     const auto* code = ctx->options.limit ? checked : optimized;
-    ctx->makeWorker = [module = ctx->module, code](const rook::Options& options) {
-        return std::make_unique<rook::detail::NativeWorker>(module, code, options);
+    std::vector<CvText> strings;
+    for (auto* cell : ctx->constantTable) {
+        const auto& text = static_cast<rook::TextCell*>(cell)->text;
+        strings.push_back({text.data(), text.size()});
+    }
+    ctx->makeWorker = [module = ctx->module, strings, code](const rook::Options& options) {
+        return std::make_unique<rook::detail::NativeWorker>(module, strings, code, options);
     };
 }

@@ -55,21 +55,41 @@ A VM permits 4,096 active frames, or the number in `Options::maxFrames`, and 4,1
 
 ## Memory and ownership
 
-Each VM owns its stack, heap, registered callbacks, and optional platform. The synchronous mark-and-sweep collector starts from all registers in active frames and follows array elements and object fields. Temporary values can stay reachable until a register is overwritten or its function returns. Cycles with no remaining roots are reclaimed.
+Each VM owns its stack, heap, registered callbacks, and optional platform. Registers, object fields, and array elements hold untagged 8-byte slots. The declared types say which slots are references. Arrays of `Float32` and `Bool` use 4 bytes and 1 byte per element.
 
-A returned frame may leave a reusable register block. The VM caches two blocks per size, with exact sizes through 32 registers and multiples of 16 through 256. Larger frames release their blocks on return. A new frame initializes every live slot before execution. Calls with up to eight arguments can use local argument storage. Larger calls use a growable argument array.
+The mark-and-sweep collector never moves an object. It follows the registers of interpreted frames precisely and the machine stack of compiled code conservatively, so a number that looks like an address can keep an object alive. An explicit `collect()` ignores values that the program no longer needs. Cycles with no remaining roots are reclaimed.
 
-A collection starts when the object count has doubled since the previous one, or when the text and byte data allocated since then exceeds both 32 MiB and the size of the live data. The storage of small unreachable objects goes to a list. Later allocations clear and reuse it, or free it a few objects at a time. Reclaimed storage is excluded from the managed object count. The scratch space used for marking is reused across collections, with a retention limit of 4,096 pointers.
+Objects come from 64 KiB blocks of equally sized cells. A collection starts when the memory allocated since the previous one exceeds the size of the live data, or 1.5 MiB of small cells if little is alive. The program pauses for marking only. An allocation takes the next cell of a row of free ones, and looks for another row when it ends. A block without live objects is a single row. Large arrays have a block of their own.
 
 `Bytes` is a managed mutable sequence of 8-bit values. The C ABI exposes its data and size through `cv_bytes_data` and `cv_bytes_size`. The data pointer is read-only and remains valid while the Bytes object is alive.
 
-Compiled functions also use the machine stack. Past 256 frames, each call checks the remaining space and raises a stack overflow with 192 KiB to spare. WebAssembly builds of compiled code stop at 1,024 frames.
+Compiled functions also use the machine stack. Each call checks the remaining space and raises a stack overflow with 192 KiB to spare. Native programs that are built for WebAssembly stop at 1,024 frames.
 
 Generated native code can reserve an untraced buffer for numeric records in the current frame. Its first reservation is limited to 1 MiB for supported layouts. Further growth copies the initialized records into a larger buffer. Pointers into the old storage become invalid on growth. Returning from the frame releases every buffer it owns.
 
 A closure holds its captured bindings in an object. Mutable captures use shared heap cells. A suspended coroutine keeps the registers needed to resume.
 
 A frame-boundary reload needs matching files, declarations, class layouts and signatures. Any change to these requires a restart. If the changed code belongs to an active function or a suspended coroutine, the VM keeps the new program and retries at later frames, at most every 250 ms. A newer program replaces the waiting one, and a failed compile discards it. A function that never returns, such as the main loop, cannot be replaced while it runs.
+
+## Machine code
+
+The VM compiles each function to machine code when it is first called, on x86-64 under Linux and Windows and on ARM64 under Linux and Android. The compiler builds a graph of typed values from the verified bytecode, inlines calls, removes repeated checks and loads, moves loop invariants, keeps small objects out of the heap when their identity cannot escape, and assigns registers over the whole function. It has no external dependency.
+
+Compiled and interpreted functions share the call records, heap, and error messages, so a stack trace is the same either way. The VM uses the interpreter in these cases:
+
+- `--debug`, `--profile`, `--limit`, or `--interpret`, and the same fields of `rook::Options`
+- Apple systems, 32-bit processors, systems that refuse executable memory, and Emscripten builds without `-fwasm-exceptions` or with pthreads
+- A function that is too large for the compiler
+
+`VM::compiled()` tells a host which one is in use. The environment variable `ROOK_JIT_LOG=1` prints each compiled function. Programs share machine code between worker threads. A hot reload compiles the new version, and active calls finish in the old one.
+
+### WebAssembly
+
+An Emscripten build with `-fwasm-exceptions` turns the whole program into one WebAssembly module when it starts, which takes a few milliseconds. It shares the memory and the function table of the runtime, so calls between them never pass through JavaScript. References that are live across a call are kept in a second stack in memory, where the collector finds them.
+
+A browser runs a new function with a fast compiler first, and replaces it with an optimized one for later calls only. A loop that keeps running therefore moves to a function of its own, which returns now and then.
+
+Compiled functions can pause the page. The browser suspends them in a build with `-sJSPI`. In a build with `-sASYNCIFY`, functions that lead to `present()`, a sleep, waiting tasks, or an extension that the host lists in `Options::pausing` save their variables when the page takes over, and continue at the same call in a second version of the function. `Options::turns` stops a program after a number of loop iterations and calls, for pages that run unfinished code. It keeps the compiler, unlike `--limit`.
 
 ## Worker threads
 
@@ -94,7 +114,7 @@ Start with [host.c](../examples/host.c) and the [C API](../include/rook/embed.h)
 3. Check argument counts and tags before reading a `CvValue`. Return the tag specified by the Rook declaration. The host is responsible for the class and element types of composite results.
 4. Use `cv_string` to allocate a result string. Copy text returned by `cv_chars` before retaining it in host memory.
 
-For C++, call `rook::load` on a binary stream, construct [rook::VM](../include/rook/vm.hpp), register callbacks with `bind`, and call `run`. Catch `std::exception` for load or execution errors. See [runtime tests](../tests/runtime.cpp) for an in-memory host and a custom platform.
+For C++, call `rook::load` on a binary stream, construct [rook::VM](../include/rook/vm.hpp), register callbacks with `bind`, and call `run`. Catch `std::exception` for load or execution errors. A callback reads the elements of an array argument with `rook::elements<T>(value)`, where `T` is `int64_t`, `double`, or `float`. See [runtime tests](../tests/runtime.cpp) for an in-memory host and a custom platform.
 
 ## Native plugin hosts
 

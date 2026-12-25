@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- Compile functions to machine code on x86-64 (Linux and Windows) and ARM64 (Linux and Android). The [Rook benchmarks](https://github.com/Fanorisky/RookLang/blob/main/benchmarks/RESULTS.md) list its speed. Debugging, profiling, instruction limits and other processors use the interpreter, and `--interpret` selects it.
+- Compile programs to WebAssembly when they start in a browser. `Options::turns` limits their loops and calls, and `Options::pausing` names extensions that pause the page.
+- Store registers, fields and array elements as untagged 8-byte slots, and allocate objects from blocks of equally sized cells. A pause only marks live objects, and memory without live objects is reused at once.
+- Read numeric arrays in C++ callbacks with `rook::elements<T>()`. `HeapObject` no longer has the members `values`, `text` and `bytes`.
+- Remove `cv_add`, `cv_sub`, `cv_mul`, `cv_div`, `cv_mod`, `cv_and`, `cv_or`, `cv_xor`, the shift functions, and the calls that only generated C used from `castle.h`. Generated C now includes `compiled.h`. The plugin ABI and `embed.h` stay the same.
+- Always print `nan` for a NaN, whatever its sign.
+- Remove the module qualifiers of compiler-generated names from stack traces, profiles, disassembly, reload messages, and `str(object)`. The bytecode format stays the same.
+
 ## Plugin SDK 1.0.0
 
 - Publish the native plugin ABI 1.0 and standalone C SDK, checked typed

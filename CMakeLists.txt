@@ -27,7 +27,7 @@ else()
     set(castle_process src/runtime/process_posix.cpp)
 endif()
 add_library(castle_runtime STATIC
-    src/runtime/runtime.cpp src/runtime/application.cpp src/runtime/library.cpp src/runtime/json.cpp src/runtime/regex.cpp src/runtime/plugin.cpp
+    src/runtime/runtime.cpp src/runtime/heap.cpp src/runtime/application.cpp src/runtime/library.cpp src/runtime/json.cpp src/runtime/regex.cpp src/runtime/plugin.cpp
     ${castle_process} src/runtime/socket.cpp src/runtime/tls.cpp src/runtime/http.cpp src/runtime/network.cpp
     src/runtime/transport.cpp src/runtime/websocket.cpp src/runtime/stream.cpp src/runtime/threads.cpp)
 if(EMSCRIPTEN)
@@ -61,9 +61,16 @@ else()
 endif()
 
 add_library(castle STATIC
-    src/vm/embed.cpp src/vm/program.cpp src/vm/bytecode.cpp src/vm/verify.cpp src/vm/vm.cpp)
+    src/vm/embed.cpp src/vm/program.cpp src/vm/bytecode.cpp src/vm/verify.cpp src/vm/vm.cpp
+    src/native/analysis.cpp src/native/arrays.cpp src/native/ranges.cpp
+    src/jit/build.cpp src/jit/optimize.cpp src/jit/allocate.cpp src/jit/x64.cpp src/jit/arm64.cpp
+    src/jit/engine.cpp src/jit/memory.cpp src/jit/wasm.cpp)
 add_library(CastleVM::castle ALIAS castle)
 target_link_libraries(castle PUBLIC castle_runtime)
+if(EMSCRIPTEN)
+    # Compiled programs run as a module of their own, which the table refers to.
+    target_link_options(castle PUBLIC -sALLOW_TABLE_GROWTH=1)
+endif()
 add_executable(castlevm src/cli/castlevm.cpp)
 target_compile_definitions(castlevm PRIVATE CASTLEVM_VERSION="${PROJECT_VERSION}")
 target_link_libraries(castlevm PRIVATE castle)

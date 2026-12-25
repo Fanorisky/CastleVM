@@ -209,10 +209,10 @@ void disassemble(const Program& p, std::ostream& out) {
     out << "Castle bytecode v" << p.inputVersion << ", entry f" << p.entry << "\n";
     for (size_t i = 0; i < p.functions.size(); ++i) {
         auto& f = p.functions[i];
-        out << "\nf" << i << " " << f.name << "(";
+        out << "\nf" << i << " " << displayName(f.name) << "(";
         for (int a = 0; a < f.params; ++a)
-            out << (a ? ", " : "") << f.regs[a].type;
-        out << ") -> " << f.result << " [" << f.regs.size() << " registers]\n";
+            out << (a ? ", " : "") << displayName(f.regs[a].type);
+        out << ") -> " << displayName(f.result) << " [" << f.regs.size() << " registers]\n";
         int pc = 0;
         for (auto& ins : f.code) {
             out << "  " << std::setw(4) << pc++ << "  L" << std::setw(4) << ins.loc.line << "  "
@@ -233,14 +233,14 @@ void disassemble(const Program& p, std::ostream& out) {
                 out << " " << builtins()[ins.imm].name;
                 break;
             case Op::Call:
-                out << " " << p.functions[ins.imm].name;
+                out << " " << displayName(p.functions[ins.imm].name);
                 break;
             case Op::External:
-                out << " " << p.externals[ins.imm].name;
+                out << " " << displayName(p.externals[ins.imm].name);
                 break;
             case Op::New:
             case Op::Extend:
-                out << " " << p.classes[ins.imm].name;
+                out << " " << displayName(p.classes[ins.imm].name);
                 break;
             case Op::Int:
             case Op::Bool:

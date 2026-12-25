@@ -6,6 +6,7 @@
 #include <iosfwd>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace rook {
@@ -76,6 +77,8 @@ struct Program {
     // Disassembly reports the version read. Serialization always writes the current format.
     int inputVersion = bytecodeVersion;
     std::vector<int> dispatchTable(const Class&) const;
+    // Fields to allocate per class, so that Extend can turn an object into a derived one.
+    std::vector<int> reservedFields() const;
     int classId(const std::string& name) const;
     // Return the constructed class of a verified field-for-field copy, or -1.
     int recordCopy(const Function&) const;
@@ -93,6 +96,10 @@ inline bool arrayType(const std::string& t) {
 inline std::string element(const std::string& t) {
     return t.substr(1, t.size() - 2);
 }
+
+// Compilers may qualify a declaration with its module as "$file<module>::name".
+// Remove these qualifiers from a name, a type or a message shown to a person.
+std::string displayName(std::string_view text);
 
 void verify(const Program& p);
 void save(const Program& p, std::ostream& out);

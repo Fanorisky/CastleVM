@@ -246,14 +246,7 @@ struct Instance {
             do {
                 if (token == UINT64_MAX) return 0;
             } while (!nextHandle.compare_exchange_weak(token, token + 1));
-            auto value = self.ctx.allocate(CV_HANDLE);
-            auto* obj = static_cast<HeapObject*>(value.obj);
-            if (parent) {
-                CvValue ref{};
-                ref.tag = CV_HANDLE;
-                ref.obj = it->second.object;
-                obj->values.push_back(ref);
-            }
+            auto* obj = &detail::object(detail::handle(self.ctx, parent ? it->second.object : nullptr));
             self.resources.emplace(token, Resource{obj, std::move(label), data, release, parent});
             try {
                 self.byObject.emplace(obj, token);
@@ -285,7 +278,7 @@ struct Instance {
         if (it == resources.end()) return;
         auto& r = it->second;
         byObject.erase(r.object);
-        r.object->values.clear();
+        static_cast<HandleCell*>(r.object)->parent = nullptr;
         auto release = r.release;
         auto data = r.data;
         if (r.parent) --resources.find(r.parent)->second.children;
@@ -335,14 +328,14 @@ RookPluginValueV1 encode(Instance& instance, CvValue v, const std::string& type)
         out.value.boolean = v.i != 0;
         break;
     case CV_STRING: {
-        const auto& s = detail::object(v).text;
+        const auto& s = detail::textOf(v);
         if (s.size() > ROOK_PLUGIN_MAX_VALUE_BYTES || !detail::validUtf8(s))
             throw std::runtime_error("invalid or oversized UTF-8 plugin argument");
         out.value.slice = {reinterpret_cast<const uint8_t*>(s.data()), s.size()};
         break;
     }
     case CV_BYTES: {
-        const auto& bytes = detail::object(v).bytes;
+        const auto& bytes = detail::bytesOf(v);
         if (bytes.size() > ROOK_PLUGIN_MAX_VALUE_BYTES)
             throw std::runtime_error("oversized plugin argument");
         out.value.slice = {bytes.data(), bytes.size()};
@@ -412,7 +405,7 @@ CvValue Export::invoke(CvContext* ctx, const CvValue* args, int count, void* use
         values[i] = encode(instance, args[i], fn.params[i]);
     // A C host may pass a temporary outside the VM register file. Trace it
     // only after checking handle ownership and before calling the plugin.
-    if (ctx->needsCollection()) ctx->collect(args, size_t(count));
+    if (ctx->heap.full()) ctx->collect(args, size_t(count));
     RookPluginValueV1 result{};
     result.struct_size = sizeof(result);
     RookPluginErrorV1 error{};
@@ -519,7 +512,7 @@ void detail::collectPlugins(CvContext& ctx) {
         auto it = item->resources.end();
         while (it != item->resources.begin()) {
             --it;
-            if (!it->second.object->marked) {
+            if (!ctx.heap.marked(it->second.object)) {
                 auto key = it->first;
                 ++it;
                 item->drop(key);
@@ -531,6 +524,7 @@ void detail::stopPlugins(CvContext& ctx) noexcept {
     if (!ctx.plugins) return;
     for (auto& [name, _] : ctx.pluginRequirements)
         ctx.bindings.erase(name);
+    ctx.externals.clear();
     ctx.plugins.reset();
 }
 } // namespace rook

@@ -24,6 +24,17 @@ template <class F> void reject(F fn, const std::string& expected) {
     }
     throw std::runtime_error("expected error containing " + expected);
 }
+// A frame whose registers all hold references, as roots for values made by a test.
+struct Host {
+    CvContext& ctx;
+    std::vector<CvSlot> regs;
+    Host(CvContext& ctx, size_t count) : ctx(ctx), regs(count) {
+        ctx.references.assign(1, {});
+        for (size_t i = 0; i < count; ++i) ctx.references[0].push_back(int(i));
+        ctx.stack.push_back({0, regs.data(), 0});
+    }
+    ~Host() { ctx.stack.pop_back(); }
+};
 std::string encode(const Program& program) {
     std::ostringstream out;
     save(program, out);
@@ -92,8 +103,15 @@ void bitwise() {
                 evaluate(Op::XorI, 12, 10) == 6,
             "bitwise result");
     require(evaluate(Op::ShlI, 3, 4) == 48 && evaluate(Op::ShrI, 200, 3) == 25, "shift result");
-    require(cv_shl(cv_int(1), cv_int(63)).i == INT64_MIN, "sign bit shift");
-    require(cv_shr(cv_int(INT64_MIN), cv_int(63)).i == -1, "arithmetic shift");
+    // The result of a run is an int, so shift the sign bit back into its range.
+    auto sign = sample();
+    sign.functions[0].regs = {{"Int", "x"}, {"Int", "count"}};
+    sign.functions[0].code = {{Op::Int, {}, 0, -1, -1, 1, {}},
+                              {Op::Int, {}, 1, -1, -1, 63, {}},
+                              {Op::ShlI, {}, 0, 0, 1, 0, {}},
+                              {Op::ShrI, {}, 0, 0, 1, 0, {}},
+                              {Op::Return, {}, 0, -1, -1, 0, {}}};
+    require(VM(sign).run() == -1, "sign bit or arithmetic shift");
     for (auto op : {Op::ShlI, Op::ShrI})
         for (int count : {-1, 64})
             reject([&] { evaluate(op, 1, count); }, "outside 0 to 63");
@@ -287,12 +305,16 @@ void singlePrecision() {
                 cv_narrow(0x1.fffffe8p127) == FLT_MAX && std::isinf(cv_narrow(0x1.ffffffp127)) &&
                 cv_narrow(-0x1.ffffffp127) == -INFINITY,
             "narrowing boundaries");
-    reject([&] { cv_fdiv32(value, cv_float32(-0.0f)); }, "division by zero");
-    CvFunction fn{"host", 1, 1};
-    ctx.module.functions = &fn;
-    cv_enter(&ctx, 0, &value);
-    ctx.collect();
-    cv_leave(&ctx, cv_void());
+    auto divide = p;
+    divide.functions[0].regs = {{"Float32", "x"}, {"Float32", "y"}, {"Int", "result"}};
+    divide.functions[0].code = {
+        {Op::Float32, {}, 0, -1, -1, std::bit_cast<uint32_t>(0.1f), {}},
+        {Op::Float32, {}, 1, -1, -1, std::bit_cast<uint32_t>(-0.0f), {}},
+        {Op::DivF32, {}, 0, 0, 1, 0, {}},
+        {Op::Int, {}, 2, -1, -1, 0, {}},
+        {Op::Return, {}, 2, -1, -1, 0, {}}};
+    reject([&] { VM(divide).run(); }, "division by zero");
+    ctx.collect(&value, 1);
     require(ctx.heap.empty(), "scalar mistaken for a GC root");
 }
 void hostBindings() {
@@ -304,7 +326,7 @@ void hostBindings() {
     CvBinding binding{"award",
                       [](CvContext*, const CvValue* args, int count, void* user) {
                           if (count != 1 || args[0].tag != CV_INT) return cv_void();
-                          return cv_add(args[0], cv_int(*static_cast<int*>(user)));
+                          return cv_int(args[0].i + *static_cast<int*>(user));
                       },
                       &bonus};
     CvHost config{};
@@ -371,9 +393,9 @@ void platform() {
     require(overridden.run() == 17, "explicit binding precedence");
     CvContext context;
     context.platform = opts.platformFactory(opts);
-    reject([&] { cv_external(&context, "missing", CV_INT, nullptr, 0); }, "unbound native");
-    reject([&] { cv_external(&context, "readFrame", CV_FLOAT, nullptr, 0); }, "bad native return");
-    reject([&] { cv_external(&context, "readFrame", CV_INT, nullptr, 1); }, "frame arguments");
+    reject([&] { cv_external(&context, 0, "missing", CV_INT, nullptr, 0); }, "unbound native");
+    reject([&] { cv_external(&context, 1, "readFrame", CV_FLOAT, nullptr, 0); }, "bad native return");
+    reject([&] { cv_external(&context, 2, "readFrame", CV_INT, nullptr, 1); }, "frame arguments");
     require(!context.inNative, "native scope restored after an exception");
     std::string longName = "exampleHostExtensionWithALongName";
     cv_bind(
@@ -382,7 +404,7 @@ void platform() {
     std::string_view lookup(longName);
     require(context.bindings.contains(lookup), "borrowed name lookup");
     longName.clear();
-    require(cv_external(&context, "exampleHostExtensionWithALongName", CV_INT, nullptr, 0).i == 24,
+    require(cv_external(&context, 3, "exampleHostExtensionWithALongName", CV_INT, nullptr, 0).i == 24,
             "binding owns the registered name");
     opts.platformFactory = [](const Options&) -> std::unique_ptr<Platform> { return nullptr; };
     reject([&] { VM(p, opts).run(); }, "platform factory returned null");
@@ -412,10 +434,12 @@ void recordCopy() {
     verify(p);
     auto& copy = p.functions[1];
     require(p.recordCopy(copy) == 0, "structural copy recognition");
-    VM fast(p);
-    require(fast.run() == 42 && fast.context().ticks == 13 && fast.context().heap.size() == 2,
-            "copy lost identity or ticks");
     Options opts;
+    opts.interpret = true;
+    VM fast(p, opts);
+    require(fast.run() == 42 && fast.context().ticks == 13 && fast.context().heap.size() == 2 &&
+                VM(p).run() == 42,
+            "copy lost identity or ticks");
     opts.limit = 6;
     reject([&] { VM(p, opts).run(); }, "at duplicate (example.rook:1:1)");
     opts.limit = 13;
@@ -456,9 +480,11 @@ void pairs() {
                             {Op::ModI, {}, 2, 2, 3, 0, {}},
                             {Op::Return, {}, 2, -1, -1, 0, {}}},
                            {}});
-    Options opts;
+    Options opts, single;
+    single.interpret = true;
     opts.profile = true;
-    VM fast(p), counted(p, opts);
+    VM fast(p, single), counted(p, opts);
+    require(VM(p).run() == int(int64_t(49999) * 25000 % 9973), "compiled loop result");
     const int expected = int(int64_t(49999) * 25000 % 9973);
     require(fast.run() == expected && counted.run() == expected, "long loop result");
     require(fast.context().ticks == counted.context().ticks, "paired instruction count");
@@ -484,15 +510,36 @@ void nativeFrame() {
                            "Int",
                            0,
                            {{"Int", "x"}},
-                           {{Op::Int, {}, 0, -1, -1, 0, {}}, {Op::Return, {}, 0, -1, -1, 0, {}}},
+                           {{Op::Int, {0, 7, 5}, 0, -1, -1, 0, {}}, {Op::Return, {}, 0, -1, -1, 0, {}}},
                            {}});
     VM vm(p);
     vm.bind("host", [](CvContext* c, const CvValue*, int, void*) -> CvValue {
-        cv_enter(c, 1, nullptr);
-        cv_tick(c, 0, 7, 5);
+        // The first instruction of the helper.
+        cv_tick(c, c->top + 1, 2);
         throw std::runtime_error("native failure");
     });
     reject([&] { vm.run(); }, "at helper (example.rook:7:5)\n  at main (example.rook:3:1)");
+}
+// Compilers qualify names with a module. People only see the source name.
+void names() {
+    require(displayName("$file$src$a::Item") == "Item" &&
+                displayName("[$filelocal:3alib$src$inner::Box<$file:sdk$plain::Part>]") == "[Box<Part>]" &&
+                displayName("$filepkg3::one::make and $file0::x") == "one::make and x" &&
+                displayName("core::Option $file $file-a::b") == "core::Option $file $file-a::b",
+            "display names");
+    auto p = sample();
+    p.functions[0].name = "$file$src$main::start";
+    p.functions[0].regs = {{"Int", "x"}};
+    p.functions[0].code = {{Op::External, {0, 3, 1}, 0, -1, -1, 0, {}}, {Op::Return, {}, 0, -1, -1, 0, {}}};
+    p.externals = {{"host", "Int", {}}};
+    VM vm(p);
+    vm.bind("host", [](CvContext*, const CvValue*, int, void*) -> CvValue {
+        throw std::runtime_error("native failure");
+    });
+    reject([&] { vm.run(); }, "at start (example.rook:3:1)");
+    std::ostringstream listing;
+    disassemble(p, listing);
+    require(listing.str().find("f0 start(") != std::string::npos, "disassembly names");
 }
 void nestedReload() {
     auto p = sample();
@@ -519,7 +566,7 @@ void nestedReload() {
     VM vm(p, opts);
     p.functions[2].code[0].imm = 42;
     vm.watch([&]() -> std::optional<Program> { return p; });
-    require(vm.run() == 42 && vm.context().ticks == 7, "caller did not resume after nested reload");
+    require(vm.run() == 42 && (vm.compiled() || vm.context().ticks == 7), "caller did not resume after nested reload");
     opts.limit = 6;
     reject([&] { VM(p, opts).run(); }, "instruction limit exceeded\n  at main (example.rook:1:1)");
 }
@@ -629,8 +676,9 @@ void suspendedReload() {
     p.classes.push_back({"$frame2$task$score", -1, {{"Int", "$state"}}, {3}});
     p.functions[0].regs.push_back({"$frame2$task$score", "task"});
     p.functions[0].code[0] = {Op::Int, {}, 0, -1, -1, 1, {}};
-    p.functions[0].code.insert(p.functions[0].code.begin() + 1, {Op::New, {}, 2, -1, -1, 1, {0}});
-    p.functions[0].code.insert(p.functions[0].code.begin() + 4,
+    p.functions[0].code.insert(p.functions[0].code.begin() + 1,
+                               {{Op::New, {}, 2, -1, -1, 1, {0}}, {Op::Call, {}, 1, -1, -1, 3, {2}}});
+    p.functions[0].code.insert(p.functions[0].code.begin() + 5,
                                {{Op::Int, {}, 0, -1, -1, 0, {}}, {Op::Set, {}, 2, 0, -1, 0, {}}});
     p.functions.push_back({"$frame2$task$score.resume",
                            "Int",
@@ -681,57 +729,55 @@ void rejectedReload() {
     rejected("source file list changed", [](Program& p) { p.files.push_back("enemy.rook"); });
 }
 void frames() {
-    CvContext ctx;
-    CvFunction fns[] = {{"first", 4, 1}, {"second", 4, 0}, {"large", 2048, 0}, {"empty", 0, 0}};
-    ctx.module.functions = fns;
-    auto value = cv_int(99);
-    auto* outer = cv_enter(&ctx, 0, &value);
-    outer[3] = cv_string(&ctx, "outer");
-    auto* nested = cv_enter(&ctx, 1, nullptr);
-    nested[2] = cv_array(&ctx, 0, nullptr);
-    require(outer != nested && ctx.slots == 8, "overlapping frames");
-    require(cv_stack_fits(&ctx, 4094, 4194296) && !cv_stack_fits(&ctx, 4095, 0) &&
-                !cv_stack_fits(&ctx, 1, 4194297) && !cv_stack_fits(&ctx, SIZE_MAX, SIZE_MAX),
-            "native frame headroom");
-    cv_leave(&ctx, cv_void());
-    ctx.collect();
-    require(ctx.heap.size() == 1 && outer[0].i == 99 && std::string(cv_chars(outer[3])) == "outer",
-            "inactive registers retained a root");
-    auto* reused = cv_enter(&ctx, 0, outer);
-    require(reused == nested && reused[0].i == 99 && reused[2].tag == CV_VOID && reused[2].i == 0,
-            "reused registers not initialized");
-    ctx.collect();
-    cv_leave(&ctx, cv_void());
-    cv_leave(&ctx, cv_void());
-    auto* first = cv_enter(&ctx, 1, nullptr);
-    auto* second = cv_enter(&ctx, 1, nullptr);
-    require(first == nested && second == outer && second[3].tag == CV_VOID,
-            "nested register blocks not reused or initialized");
-    cv_leave(&ctx, cv_void());
-    cv_leave(&ctx, cv_void());
-    auto* large = cv_enter(&ctx, 2, nullptr);
-    require(large[2047].tag == CV_VOID, "large frame not initialized");
-    cv_leave(&ctx, cv_void());
-    for (int i = 0; i < 4096; ++i)
-        cv_enter(&ctx, 3, nullptr);
-    reject([&] { cv_enter(&ctx, 3, nullptr); }, "stack overflow");
-    for (int i = 0; i < 4096; ++i)
-        cv_leave(&ctx, cv_void());
-    ctx.collect();
-    require(ctx.slots == 0 && ctx.heap.empty(), "dirty stack after recursion");
-    for (int count = 33; count <= 256; count += 16) {
-        fns[2].registers = count;
-        auto* small = cv_enter(&ctx, 2, nullptr);
-        small[0] = cv_string(&ctx, "past lifetime");
-        cv_leave(&ctx, cv_void());
-        ctx.collect();
-        fns[2].registers = count + 15;
-        auto* full = cv_enter(&ctx, 2, nullptr);
-        require(full == small && full[0].tag == CV_VOID && full[count + 14].tag == CV_VOID &&
-                    ctx.heap.empty() && ctx.slots == size_t(count + 15),
-                "rounded register block size, roots or live slot count");
-        cv_leave(&ctx, cv_void());
-    }
+    Registers file;
+    int first, second, third;
+    auto* outer = file.push(4, first);
+    outer[3].i = 99;
+    auto* nested = file.push(4, second);
+    require(nested == outer + 4 && file.slots == 8, "overlapping frames");
+    file.pop(4, nested, second);
+    require(file.push(2, second) == nested && file.slots == 6, "registers not reused");
+    // A frame that does not fit moves to another segment, and the current one stays valid.
+    auto* large = file.push(Registers::segment, third);
+    large[Registers::segment - 1].i = 7;
+    require(third == second + 1 && outer[3].i == 99, "large frame");
+    file.pop(Registers::segment, large, third);
+    require(file.push(Registers::segment, third) == large, "segment not reused");
+    file.pop(Registers::segment, large, third);
+    file.pop(2, nested, second);
+    file.pop(4, outer, first);
+    require(file.slots == 0 && file.push(1, first) == outer, "dirty register file");
+
+    // Recursion to exactly the limit. Every frame starts with cleared registers.
+    auto deep = sample();
+    deep.functions[0].regs = {{"Int", "depth"}, {"Int", "result"}};
+    deep.functions[0].code = {{Op::Int, {}, 0, -1, -1, 4095, {}},
+                              {Op::Call, {}, 1, -1, -1, 1, {0}},
+                              {Op::Return, {}, 1, -1, -1, 0, {}}};
+    deep.functions.push_back({"down",
+                              "Int",
+                              1,
+                              {{"Int", "n"}, {"Int", "one"}, {"Bool", "more"}, {"String", "text"},
+                               {"Int", "length"}},
+                              {{Op::Int, {}, 1, -1, -1, 1, {}},
+                               {Op::LessI, {}, 2, 1, 0, 0, {}},
+                               {Op::Unless, {}, 2, -1, -1, 6, {}},
+                               {Op::SubI, {}, 0, 0, 1, 0, {}},
+                               {Op::Call, {}, 1, -1, -1, 1, {0}},
+                               {Op::Return, {}, 1, -1, -1, 0, {}},
+                               {Op::Builtin, {}, 3, -1, -1, CV_Str, {0}},
+                               {Op::Builtin, {}, -1, -1, -1, CV_Collect, {}},
+                               {Op::Builtin, {}, 4, -1, -1, CV_HeapSize, {}},
+                               {Op::Return, {}, 4, -1, -1, 0, {}}},
+                              {}});
+    VM limit(deep);
+    require(limit.run() == 1 && limit.context().registers.slots == 0, "recursion to the limit");
+    deep.functions[0].code[0].imm = 4096;
+    reject([&] { VM(deep).run(); }, "stack overflow");
+    Options shallow;
+    shallow.maxFrames = 100;
+    reject([&] { VM(deep, shallow).run(); }, "stack overflow");
+
     auto p = sample();
     p.externals.push_back({"total", "Int", 12, std::vector<Slot>(12, {"Int", "arg"}), {}, {}});
     p.functions[0].code[2] = {Op::External, {}, 0, -1, -1, 0, {0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1}};
@@ -742,89 +788,124 @@ void frames() {
             sum += args[i].i;
         return cv_int(sum);
     });
-    require(vm.run() == 252 && vm.context().ticks == 4, "wide arguments");
+    require(vm.run() == 252 && (vm.compiled() || vm.context().ticks == 4), "wide arguments");
 }
 void buffers() {
     CvContext ctx;
-    CvFunction fn{"test", 1, 0};
-    ctx.module.functions = &fn;
     int64_t capacity = 0;
     auto grow = [&](void* p, int64_t hint) {
         return static_cast<int64_t*>(cv_grow_buffer(&ctx, p, &capacity, sizeof(int64_t), hint));
     };
-    reject([&] { grow(nullptr, 1); }, "invalid local buffer");
-    cv_enter(&ctx, 0, nullptr);
     auto* first = grow(nullptr, 2);
     first[0] = 42;
     first[1] = 7;
     auto* second = grow(nullptr, 1);
     second[0] = 8;
+    capacity = 2;
     first = grow(first, 2);
     require(capacity == 4 && first[0] == 42 && first[1] == 7, "local buffer growth");
+    capacity = 1;
     second = grow(second, 1);
     require(capacity == 2 && second[0] == 8, "independent local buffer growth");
-    cv_enter(&ctx, 0, nullptr);
-    reject([&] { grow(first, 2); }, "unknown local buffer");
     reject([&] { cv_grow_buffer(&ctx, nullptr, &capacity, SIZE_MAX, 1); }, "capacity exceeded");
     grow(nullptr, INT64_MAX);
     require(capacity > 0 && capacity <= 131072, "bounded initial capacity");
-    cv_leave(&ctx, cv_void());
+    // Compiled code keeps the address on the machine stack.
+    ctx.stackBase = static_cast<const char*>(__builtin_frame_address(0));
     ctx.collect();
     require(first[1] == 7 && second[0] == 8 && ctx.heap.empty(), "untraced frame buffer");
-    cv_leave(&ctx, cv_void());
 }
 void heap() {
     CvContext ctx;
     auto root = cv_array(&ctx, 0, nullptr);
+    cv_push(root, cv_array(&ctx, 0, nullptr));
+    cv_push(cv_get(root, 0), root);
     cv_push(root, root);
-    cv_push(root, cv_string(&ctx, "reachable"));
     reject([&] { cv_get(root, -1); }, "index -1 out of bounds for length 2");
     reject([&] { cv_set(root, 2, root); }, "index 2 out of bounds for length 2");
+    reject([&] { cv_push(root, cv_int(1)); }, "wrong element type");
     reject([] { cv_bounds_error(INT64_MIN, 0); },
            "index -9223372036854775808 out of bounds for length 0");
-    Frame owner{};
-    owner.regs = std::make_unique<CvValue[]>(1);
-    owner.regs[0] = root;
-    CvFunction fn{"host", 1, 0};
-    ctx.module.functions = &fn;
-    ctx.stack.push_back(std::move(owner));
-    ctx.collect();
-    require(ctx.heap.size() == 2 && std::string(cv_chars(cv_get(root, 1))) == "reachable",
-            "live cycle");
-    ctx.stack.clear();
+    {
+        Host host(ctx, 1);
+        host.regs[0].obj = root.obj;
+        ctx.collect();
+        require(ctx.heap.size() == 2 && cv_get(cv_get(root, 0), 0).obj == root.obj, "live cycle");
+    }
     ctx.collect();
     require(ctx.heap.empty(), "unreachable cycle");
-    require(ctx.garbage.size() == 2, "small objects were not recycled");
-    auto reused = cv_array(&ctx, 0, nullptr);
-    auto* data = static_cast<HeapObject*>(reused.obj);
-    require(data->cls == -1 && data->text.empty() && data->values.empty() && ctx.heap.size() == 1,
-            "old string contents survived recycling");
     auto fresh = cv_string(&ctx, "fresh");
-    data = static_cast<HeapObject*>(fresh.obj);
-    require(data->values.empty() && data->text == "fresh" && ctx.garbage.empty(),
-            "reused array retained a child");
-    ctx.collect();
+    auto reused = cv_array(&ctx, 0, nullptr);
+    require(cv_length(reused).i == 0 && std::string(cv_chars(fresh)) == "fresh" &&
+                ctx.heap.size() == 2,
+            "old contents survived recycling");
+
+    // Cells of every size keep their contents, and free cells are used again.
+    CvContext sizes;
+    std::vector<uint8_t> ints(1100, CV_INT);
+    std::vector<CvClass> classes;
+    for (int count : {0, 1, 2, 7, 15, 16, 17, 60, 200, 1023, 1024, 1100})
+        classes.push_back({"Sized", nullptr, nullptr, ints.data(), count, count});
+    sizes.load({nullptr, nullptr, classes.data(), nullptr, 0, int(classes.size())}, nullptr, 0);
+    auto make = [&](int cls) {
+        std::vector<CvValue> values;
+        for (int i = 0; i < classes[cls].count; ++i) values.push_back(cv_int(cls * 10000 + i));
+        return cv_new(&sizes, cls, classes[cls].count, values.data());
+    };
+    auto intact = [&](CvValue v, int cls) {
+        for (int i = 0; i < classes[cls].count; ++i)
+            if (cv_get(v, i).i != cls * 10000 + i) return false;
+        return true;
+    };
+    Host host(sizes, classes.size());
+    for (int round = 0; round < 3; ++round) {
+        for (int i = 0; i < 300; ++i)
+            for (int cls = 0; cls < int(classes.size()); ++cls) {
+                auto v = make(cls);
+                if (i == 150) host.regs[cls].obj = v.obj;
+            }
+        sizes.collect();
+        require(sizes.heap.size() == classes.size(), "live objects after a collection");
+        for (int cls = 0; cls < int(classes.size()); ++cls) {
+            CvValue v;
+            v.tag = CV_OBJECT;
+            v.obj = host.regs[cls].obj;
+            require(intact(v, cls), "damaged object");
+        }
+    }
+    // Words that point into a cell keep it. Others do not name a cell.
+    auto* cell = static_cast<char*>(host.regs[3].obj);
+    require(sizes.heap.find(uintptr_t(cell + 13)) == host.regs[3].obj &&
+                sizes.heap.find(uintptr_t(host.regs[11].obj) + 8000) == host.regs[11].obj &&
+                !sizes.heap.find(uintptr_t(&sizes)) && !sizes.heap.find(0) &&
+                !sizes.heap.find(uintptr_t(cell) & ~uintptr_t(Heap::blockSize - 1)),
+            "conservative lookup");
+
+    // Growing an array returns its old storage to the heap.
     CvContext large;
-    cv_string(&large, std::string(1024, 'a').c_str());
     auto array = cv_array(&large, 0, nullptr);
-    for (int i = 0; i < 100; ++i)
+    for (int i = 0; i < 100000; ++i)
         cv_push(array, cv_int(i));
+    require(large.heap.size() == 1 && cv_get(array, 77777).i == 77777, "grown array");
+    for (int i = 0; i < 100; ++i) cv_remove(array, 0);
+    require(cv_length(array).i == 99900 && cv_get(array, 0).i == 100 && cv_pop(array).i == 99999,
+            "removed elements");
+    cv_clear(array);
+    reject([&] { cv_pop(array); }, "pop from empty array");
     large.collect();
-    require(large.garbage.empty(), "large backing stores were retained");
-    large.inNative = true;
-    for (int i = 0; i < 400; ++i)
-        cv_new(&large, 7, 0, nullptr);
-    large.inNative = false;
-    large.collect();
-    require(large.heap.empty() && large.garbage.size() == 400, "recycled objects");
-    auto empty = cv_array(&large, 0, nullptr);
-    require(static_cast<HeapObject*>(empty.obj)->cls == -1, "reused class metadata");
+    require(large.heap.empty(), "large backing store");
+    for (auto value : {cv_bool(1), cv_float32(1.5f), cv_float(2.5)}) {
+        auto packed = cv_array(&large, 1, &value);
+        for (int i = 0; i < 9; ++i) cv_push(packed, value);
+        cv_remove(packed, 3);
+        require(cv_length(packed).i == 9 && cv_equal(cv_get(packed, 8), value).i, "packed elements");
+    }
 
     CvContext text;
     const std::string megabyte(1024 * 1024, 'x');
     for (int i = 0; i < 200; ++i) {
         cv_string(&text, megabyte.c_str());
-        require(text.heap.size() <= 33, "large text did not trigger a collection");
+        require(text.heap.size() <= 5, "large text did not trigger a collection");
     }
 }
 void gcProfile() {
@@ -832,8 +913,10 @@ void gcProfile() {
     profile.options.profile = true;
     std::ostringstream report;
     auto* previous = std::cerr.rdbuf(report.rdbuf());
-    for (int i = 0; i < 257; ++i)
-        profile.allocate(CV_ARRAY);
+    for (int i = 0; i < 256; ++i)
+        cv_array(&profile, 0, nullptr);
+    profile.heap.threshold = 0;
+    cv_array(&profile, 0, nullptr);
     profile.finish();
     std::cerr.rdbuf(previous);
     require(report.str().find("Castle GC event: heap_before=256 heap_after=0 reclaimed=256 pause_ms=") !=
@@ -846,7 +929,7 @@ void gcProfile() {
     std::ostringstream quiet;
     previous = std::cerr.rdbuf(quiet.rdbuf());
     for (int i = 0; i < 257; ++i)
-        ordinary.allocate(CV_ARRAY);
+        cv_array(&ordinary, 0, nullptr);
     ordinary.finish();
     std::cerr.rdbuf(previous);
     require(quiet.str().empty(), "unprofiled GC emitted timing output");
@@ -1045,25 +1128,24 @@ void stdlib() {
 }
 void listenerLifetime() {
     CvContext ctx;
-    const CvFunction fn{"host", 1, 0};
-    ctx.module.functions = &fn;
-    auto* regs = cv_enter(&ctx, 0, nullptr);
+    auto host = std::make_unique<Host>(ctx, 1);
     auto listen = [&](int port) {
         const CvValue args[]{cv_string(&ctx, "127.0.0.1"), cv_int(port), cv_string(&ctx, ""),
                              cv_string(&ctx, "")};
         // Trigger a collection between opening the socket and returning its handle.
-        ctx.threshold = ctx.heap.size();
+        ctx.heap.threshold = 0;
         auto reply = cv_builtin(&ctx, CV_StdHttpListen, args);
         require(display(ctx, cv_get(reply, 0)) == "ok", "could not bind released listener");
         return reply;
     };
     auto opened = listen(0);
     const int port = std::stoi(display(ctx, cv_get(opened, 2)));
-    regs[0] = cv_get(opened, 1);
+    const auto root = cv_get(opened, 1);
+    host->regs[0].obj = root.obj;
     ctx.collect();
-    auto waiting = cv_builtin(&ctx, CV_StdHttpAccept, regs);
+    auto waiting = cv_builtin(&ctx, CV_StdHttpAccept, &root);
     require(display(ctx, cv_get(waiting, 0)) == "pending", "GC closed a reachable listener");
-    cv_leave(&ctx, cv_void());
+    host.reset();
     ctx.collect();
     auto rebound = listen(port);
     auto handle = cv_get(rebound, 1);
@@ -1159,16 +1241,20 @@ void networking() {
     require(sent && received && ctx.metrics.httpCompleted == 2, "HTTP did not complete");
     call(CV_StdHttpClose, {listener});
     const char* files[] = {"score.rook"};
-    const CvFunction fns[] = {{"$frame5$task$submit.resume", 1, 1}};
-    ctx.module = {files, fns, nullptr};
-    auto receiver = cv_new(&ctx, 0, 0, nullptr);
-    cv_enter(&ctx, 0, &receiver);
-    cv_tick(&ctx, 0, 14, 9);
+    const CvFunction fns[] = {{"$frame5$task$submit.resume", 1, 1, CV_RESUMES}};
+    const CvClass cls{"$frame5$task$submit", nullptr, nullptr, nullptr, 0, 1};
+    const CvSite site{0, 0, 14, 9};
+    ctx.load({files, fns, &cls, &site, 1, 1}, nullptr, 0);
+    auto* record = ctx.calls.get();
+    record->self = cv_new(&ctx, 0, 0, nullptr).obj;
+    cv_profile_enter(&ctx, record, 0);
+    cv_tick(&ctx, record, 0);
     std::ostringstream log;
     auto* previous = std::cerr.rdbuf(log.rdbuf());
     auto closed = call(CV_StdHttpAccept, {listener});
     std::cerr.rdbuf(previous);
-    cv_leave(&ctx, cv_bool(false));
+    cv_profile_leave(&ctx, record, false);
+    --ctx.top;
     require(log.str().find("Castle async error: HTTP\n  at async submit (score.rook:14:9)") !=
                 std::string::npos, "missing async caller in HTTP profile");
     require(field(closed, 0) == "error", "closed listener");
@@ -1178,9 +1264,7 @@ void networking() {
 
 void streaming() {
     CvContext ctx;
-    const CvFunction fn{"host", 2, 0};
-    ctx.module.functions = &fn;
-    auto* regs = cv_enter(&ctx, 0, nullptr);
+    Host host(ctx, 2);
     ctx.inNative = true;
     auto str = [&](const char* s) { return cv_string(&ctx, s); };
     auto call = [&](CvBuiltin op, std::initializer_list<CvValue> args) {
@@ -1221,14 +1305,15 @@ void streaming() {
 
     // Collection keeps reachable handles and closes the others.
     ctx.inNative = false;
-    regs[0] = listener;
+    host.regs[0].obj = listener.obj;
     ctx.collect();
-    regs[1] = cv_string(&ctx, "127.0.0.1");
-    require(field(call(CV_StdTcpAccept, {regs[0]}), 0) == "pending", "reachable listener");
-    regs[0] = cv_void();
+    const auto address = cv_string(&ctx, "127.0.0.1");
+    host.regs[1].obj = address.obj;
+    require(field(call(CV_StdTcpAccept, {listener}), 0) == "pending", "reachable listener");
+    host.regs[0].obj = nullptr;
     ctx.collect();
     ctx.inNative = true;
-    const CvValue plain[]{regs[1], cv_int(port), str(""), str("")};
+    const CvValue plain[]{address, cv_int(port), str(""), str("")};
     require(field(cv_builtin(&ctx, CV_StdTcpListen, plain), 0) == "ok", "abandoned listener");
 }
 // Job starts itself on a worker. Box carries a message through a channel.
@@ -1423,6 +1508,8 @@ int main(int argc, char** argv) {
         std::string name = argv[1];
         if (name == "codec")
             codec();
+        else if (name == "names")
+            names();
         else if (name == "bitwise")
             bitwise();
         else if (name == "versions")

@@ -46,7 +46,7 @@ void releaseProcesses(CvContext* ctx, HeapObject* task) {
     if (ctx->processes)
         std::erase_if(ctx->processes->running, [&](const auto& entry) {
             const auto* owner = entry.second->owner;
-            return task ? owner == task : owner && !owner->marked;
+            return task ? owner == task : owner && !ctx->heap.marked(owner);
         });
 }
 
@@ -209,12 +209,12 @@ Drain drainPipe(HANDLE& pipe, std::vector<uint8_t>& output, int limit) {
 
 bool collectArguments(CvContext* ctx, const CvValue* args, std::vector<std::string>& storage,
                       CvValue& error) {
-    const auto& executable = object(args[0]).text;
+    const auto& executable = textOf(args[0]);
     if (executable.empty() || executable.find('\0') != executable.npos) {
         error = resultArray(ctx, false, "invalid executable path");
         return false;
     }
-    const auto& arguments = object(args[1]).values;
+    const auto& arguments = valuesOf(args[1]);
     storage.reserve(arguments.size() + 1);
     storage.push_back(executable);
     for (auto argument : arguments) {
@@ -222,7 +222,7 @@ bool collectArguments(CvContext* ctx, const CvValue* args, std::vector<std::stri
             error = resultArray(ctx, false, "process arguments must be strings");
             return false;
         }
-        const auto& value = object(argument).text;
+        const auto& value = textOf(argument);
         if (value.find('\0') != value.npos) {
             error = resultArray(ctx, false, "process arguments cannot contain NUL");
             return false;
@@ -333,7 +333,7 @@ CvValue startProcess(CvContext* ctx, const CvValue* args) {
 }
 
 CvValue pollProcess(CvContext* ctx, const CvValue* args) {
-    const auto& handle = object(args[0]).text;
+    const auto& handle = textOf(args[0]);
     if (!ctx->processes) return resultArray(ctx, false, "unknown process handle");
     auto& registry = *ctx->processes;
     auto found = registry.running.find(handle);

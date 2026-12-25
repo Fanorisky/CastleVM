@@ -5,6 +5,7 @@
 #include <cstring>
 #include <fstream>
 #include <iostream>
+#include <map>
 #include <sstream>
 #include <thread>
 using namespace rook;
@@ -254,8 +255,13 @@ void lifecycle() {
     for (auto& f : functions)
         cv_plugin_require(&ctx, ("$plugin.life." + std::string(f.name)).c_str(), f.signature);
     start();
+    // The runtime keeps the binding of each index.
+    std::map<std::string, int> names;
+    auto slot = [&](const std::string& name) {
+        return names.emplace(name, int(names.size())).first->second;
+    };
     auto call = [&](const char* name, CvTag type, const CvValue* value = nullptr) {
-        return cv_external(&ctx, ("$plugin.life." + std::string(name)).c_str(), type, value,
+        return cv_external(&ctx, slot(name), ("$plugin.life." + std::string(name)).c_str(), type, value,
                            value ? 1 : 0);
     };
     reject([&] { call("throws", CV_VOID); }, "threw across");
@@ -266,10 +272,10 @@ void lifecycle() {
     reject([&] { call("orphan", CV_HANDLE); }, "status -3");
     check(freed == 1 && !ctx.inNative, "callback rollback");
     auto text = detail::stringValue(&ctx, std::string("A\0B", 3));
-    ctx.threshold = 0;
+    ctx.heap.threshold = 0;
     check(display(ctx, call("echo", CV_STRING, &text)) == std::string("A\0B", 3), "embedded NUL");
     auto first = call("make", CV_HANDLE);
-    ctx.threshold = 0;
+    ctx.heap.threshold = 0;
     check(call("close", CV_INT, &first).i == 0 && wrongThreadRejected,
           "resource close/thread affinity");
     reject([&] { call("close", CV_INT, &first); }, "closed");
@@ -279,18 +285,14 @@ void lifecycle() {
     foreign.options = ctx.options;
     foreign.pluginRequirements = ctx.pluginRequirements;
     detail::startPlugins(foreign);
-    reject([&] { cv_external(&foreign, "$plugin.life.stale", CV_HANDLE, nullptr, 0); }, "foreign");
-    reject([&] { cv_external(&foreign, "$plugin.life.close", CV_INT, &parent, 1); }, "foreign");
+    reject([&] { cv_external(&foreign, slot("stale"), "$plugin.life.stale", CV_HANDLE, nullptr, 0); }, "foreign");
+    reject([&] { cv_external(&foreign, slot("close"), "$plugin.life.close", CV_INT, &parent, 1); }, "foreign");
     detail::stopPlugins(foreign);
     auto child = call("child", CV_HANDLE, &parent);
     reject([&] { call("close", CV_INT, &child); }, "wrong-type");
     check(call("close", CV_INT, &parent).i == -2, "parent with live child");
-    CvFunction f{"main", 1, 1};
-    ctx.module.functions = &f;
-    cv_enter(&ctx, 0, &child);
-    ctx.collect();
+    ctx.collect(&child, 1);
     check(freed == 2, "child keeps parent alive");
-    cv_leave(&ctx, cv_void());
     ctx.collect();
     ctx.collect();
     check(freed == 4, "GC release exactly once");

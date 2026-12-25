@@ -65,7 +65,7 @@ CvValue stringArray(CvContext* ctx, std::span<const std::string> values) {
         bool previous;
         ~Restore() { ctx->inNative = previous; }
     } restore{ctx, ctx->inNative};
-    if (!ctx->inNative && ctx->needsCollection()) ctx->collect();
+    if (!ctx->inNative && ctx->heap.full()) ctx->collect();
     ctx->inNative = true;
     std::vector<CvValue> items;
     items.reserve(values.size());
@@ -118,7 +118,7 @@ CvValue readBytes(CvContext* ctx, const fs::path& path) {
 }
 
 CvValue writeBytes(CvContext* ctx, const fs::path& path, CvValue value) {
-    const auto& bytes = object(value).bytes;
+    const auto& bytes = bytesOf(value);
     if (bytes.size() > size_t(std::numeric_limits<std::streamsize>::max()))
         return resultArray(ctx, false, "byte sequence is too large to write");
     std::ofstream output(path, std::ios::binary | std::ios::trunc);
@@ -131,12 +131,12 @@ CvValue writeBytes(CvContext* ctx, const fs::path& path, CvValue value) {
 }
 
 CvValue fileOperation(CvContext* ctx, CvBuiltin op, const CvValue* args) {
-    const auto& name = object(args[0]).text;
+    const auto& name = textOf(args[0]);
     if (name.empty() || name.find('\0') != name.npos)
         return resultArray(ctx, false, "invalid filesystem path");
     const fs::path path(name);
     if (op == CV_StdFsReadText) return readText(ctx, path);
-    if (op == CV_StdFsWriteText) return writeText(ctx, path, object(args[1]).text);
+    if (op == CV_StdFsWriteText) return writeText(ctx, path, textOf(args[1]));
     if (op == CV_StdFsReadBytes) return readBytes(ctx, path);
     if (op == CV_StdFsWriteBytes) return writeBytes(ctx, path, args[1]);
 
@@ -179,7 +179,7 @@ CvValue applicationBuiltin(CvContext* ctx, CvBuiltin op, const CvValue* args) {
     case CV_StdProcessRun:
         return processBuiltin(ctx, op, args);
     case CV_StdEnvGet: {
-        const auto& name = object(args[0]).text;
+        const auto& name = textOf(args[0]);
         if (name.empty() || name.find('\0') != name.npos || name.find('=') != name.npos)
             return cv_array(ctx, 0, nullptr);
         if (auto value = environmentValue(name))
@@ -193,15 +193,15 @@ CvValue applicationBuiltin(CvContext* ctx, CvBuiltin op, const CvValue* args) {
         return resultArray(ctx, true, path.string());
     }
     case CV_StdPathJoin: {
-        auto path = fs::path(object(args[0]).text) / object(args[1]).text;
+        auto path = fs::path(textOf(args[0])) / textOf(args[1]);
         return stringValue(ctx, path.lexically_normal().generic_string());
     }
     case CV_StdPathParent:
-        return stringValue(ctx, fs::path(object(args[0]).text).parent_path().generic_string());
+        return stringValue(ctx, fs::path(textOf(args[0])).parent_path().generic_string());
     case CV_StdPathName:
-        return stringValue(ctx, fs::path(object(args[0]).text).filename().string());
+        return stringValue(ctx, fs::path(textOf(args[0])).filename().string());
     case CV_StdPathExtension:
-        return stringValue(ctx, fs::path(object(args[0]).text).extension().string());
+        return stringValue(ctx, fs::path(textOf(args[0])).extension().string());
     case CV_StdUnixMillis:
         return cv_int(std::chrono::duration_cast<std::chrono::milliseconds>(
                           std::chrono::system_clock::now().time_since_epoch()).count());
@@ -213,23 +213,23 @@ CvValue applicationBuiltin(CvContext* ctx, CvBuiltin op, const CvValue* args) {
         sleepFor(*ctx, args[0].i);
         return cv_void();
     case CV_StdJsonTokens:
-        return stringArray(ctx, jsonTokens(object(args[0]).text));
+        return stringArray(ctx, jsonTokens(textOf(args[0])));
     case CV_StdJsonQuote: {
-        auto quoted = quoteJson(object(args[0]).text);
+        auto quoted = quoteJson(textOf(args[0]));
         if (!quoted) return cv_array(ctx, 0, nullptr);
         return stringArray(ctx, std::span<const std::string>(&*quoted, 1));
     }
     case CV_StdJsonNumber:
-        return cv_bool(jsonNumber(object(args[0]).text));
+        return cv_bool(jsonNumber(textOf(args[0])));
     case CV_StdParseInt:
         return parseNumber<int64_t>(
-            ctx, object(args[0]).text,
+            ctx, textOf(args[0]),
             [](const char* first, const char* end, int64_t& value) {
                 return std::from_chars(first, end, value);
             }, cv_int);
     case CV_StdJsonFloat:
         return parseNumber<double>(
-            ctx, object(args[0]).text,
+            ctx, textOf(args[0]),
             [](const char* first, const char* end, double& value) {
                 auto result = std::from_chars(first, end, value, std::chars_format::general);
                 if (!std::isfinite(value)) result.ec = std::errc::result_out_of_range;
@@ -237,11 +237,11 @@ CvValue applicationBuiltin(CvContext* ctx, CvBuiltin op, const CvValue* args) {
             }, cv_float);
     case CV_StdJsonJoin: {
         std::string output;
-        for (auto value : object(args[0]).values) output += object(value).text;
+        for (auto value : valuesOf(args[0])) output += textOf(value);
         return stringValue(ctx, std::move(output));
     }
     case CV_StdBytesFromArray: {
-        const auto& values = object(args[0]).values;
+        const auto& values = valuesOf(args[0]);
         std::vector<uint8_t> data;
         data.reserve(values.size());
         for (auto value : values) {
@@ -252,7 +252,7 @@ CvValue applicationBuiltin(CvContext* ctx, CvBuiltin op, const CvValue* args) {
         return cv_bytes(ctx, data.size(), data.data());
     }
     case CV_StdBytesToArray: {
-        const auto& data = object(args[0]).bytes;
+        const auto& data = bytesOf(args[0]);
         if (data.size() > size_t(std::numeric_limits<int>::max()))
             throw std::runtime_error("byte array is too large");
         std::vector<CvValue> values;
@@ -261,13 +261,13 @@ CvValue applicationBuiltin(CvContext* ctx, CvBuiltin op, const CvValue* args) {
         return cv_array(ctx, int(values.size()), values.data());
     }
     case CV_StdBytesGet: {
-        const auto& data = object(args[0]).bytes;
+        const auto& data = bytesOf(args[0]);
         if (args[1].i < 0 || uint64_t(args[1].i) >= data.size())
             cv_bounds_error(args[1].i, data.size());
         return cv_int(data[size_t(args[1].i)]);
     }
     case CV_StdBytesSet: {
-        auto& data = object(args[0]).bytes;
+        auto& data = bytesOf(args[0]);
         if (args[1].i < 0 || uint64_t(args[1].i) >= data.size())
             cv_bounds_error(args[1].i, data.size());
         if (args[2].i < 0 || args[2].i > 255)
@@ -276,7 +276,7 @@ CvValue applicationBuiltin(CvContext* ctx, CvBuiltin op, const CvValue* args) {
         return cv_void();
     }
     case CV_StdBytesSlice: {
-        const auto& data = object(args[0]).bytes;
+        const auto& data = bytesOf(args[0]);
         const int64_t start = args[1].i, count = args[2].i;
         if (start < 0 || count < 0 || uint64_t(start) > data.size() ||
             uint64_t(count) > data.size() - uint64_t(start))
@@ -285,8 +285,8 @@ CvValue applicationBuiltin(CvContext* ctx, CvBuiltin op, const CvValue* args) {
         return cv_bytes(ctx, size_t(count), first);
     }
     case CV_StdBytesConcat: {
-        const auto& left = object(args[0]).bytes;
-        const auto& right = object(args[1]).bytes;
+        const auto& left = bytesOf(args[0]);
+        const auto& right = bytesOf(args[1]);
         if (right.size() > std::numeric_limits<size_t>::max() - left.size())
             throw std::runtime_error("byte sequence is too large");
         std::vector<uint8_t> combined;
@@ -296,13 +296,13 @@ CvValue applicationBuiltin(CvContext* ctx, CvBuiltin op, const CvValue* args) {
         return cv_bytes(ctx, combined.size(), combined.data());
     }
     case CV_StdUtf8Valid:
-        return cv_bool(validUtf8(object(args[0]).text));
+        return cv_bool(validUtf8(textOf(args[0])));
     case CV_StdEncodeUtf8: {
-        const auto& text = object(args[0]).text;
+        const auto& text = textOf(args[0]);
         return cv_bytes(ctx, text.size(), reinterpret_cast<const uint8_t*>(text.data()));
     }
     case CV_StdDecodeUtf8: {
-        const auto& data = object(args[0]).bytes;
+        const auto& data = bytesOf(args[0]);
         const char* raw = data.empty() ? "" : reinterpret_cast<const char*>(data.data());
         const std::string_view text(raw, data.size());
         if (!validUtf8(text)) return cv_array(ctx, 0, nullptr);
@@ -310,7 +310,7 @@ CvValue applicationBuiltin(CvContext* ctx, CvBuiltin op, const CvValue* args) {
         return stringArray(ctx, std::span<const std::string>(&decoded, 1));
     }
     case CV_StdBytesFromRawString: {
-        const auto& text = object(args[0]).text;
+        const auto& text = textOf(args[0]);
         return cv_bytes(ctx, text.size(), reinterpret_cast<const uint8_t*>(text.data()));
     }
     default:

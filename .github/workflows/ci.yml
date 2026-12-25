@@ -4,10 +4,15 @@ permissions:
   contents: read
 jobs:
   linux:
-    runs-on: ubuntu-24.04
+    runs-on: ${{ matrix.system || 'ubuntu-24.04' }}
     strategy:
       matrix:
         include:
+          - cc: gcc
+            cxx: g++
+            config: Release
+            sanitize: 'OFF'
+            system: ubuntu-24.04-arm
           - cc: gcc
             cxx: g++
             config: Release

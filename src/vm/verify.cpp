@@ -470,7 +470,7 @@ struct Verifier {
         }
         classes();
         for (auto& f : p.functions) {
-            context = " in " + f.name;
+            context = " in " + displayName(f.name);
             if (!f.code.empty()) body(f);
         }
     }

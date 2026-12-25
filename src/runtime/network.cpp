@@ -82,15 +82,15 @@ void releaseHttp(CvContext* ctx, HeapObject* task) {
         std::erase_if(io.listeners, [&](const auto& entry) { return entry.second.owner == task; });
     } else {
         for (auto& [id, server] : io.listeners)
-            if (server.owner && !server.owner->marked) server.owner = nullptr;
-        std::erase_if(io.listeners, [](const auto& entry) {
+            if (server.owner && !ctx->heap.marked(server.owner)) server.owner = nullptr;
+        std::erase_if(io.listeners, [ctx](const auto& entry) {
             const auto* handle = entry.second.handle;
-            return handle && !handle->marked;
+            return handle && !ctx->heap.marked(handle);
         });
     }
     std::erase_if(io.connections, [&](const auto& entry) {
         const auto& c = *entry.second;
-        const bool abandoned = task ? c.owner == task : c.owner && !c.owner->marked;
+        const bool abandoned = task ? c.owner == task : c.owner && !ctx->heap.marked(c.owner);
         return abandoned || (!c.listener.empty() && !io.listeners.contains(c.listener));
     });
 }
@@ -98,20 +98,20 @@ void releaseHttp(CvContext* ctx, HeapObject* task) {
 namespace {
 net::Strings headers(CvValue array) {
     net::Strings items;
-    for (auto value : object(array).values) {
+    for (auto value : valuesOf(array)) {
         if (value.tag != CV_STRING) throw std::runtime_error("expected HTTP header strings");
-        items.push_back(object(value).text);
+        items.push_back(textOf(value));
     }
     return items;
 }
 net::Strings perform(CvContext* ctx, CvBuiltin op, const CvValue* args) {
     auto& io = *ctx->network;
-    const auto& id = object(args[0]).text;
+    const auto& id = textOf(args[0]);
     if (op == CV_StdHttpListen) {
         if (id.empty() || id.find('\0') != id.npos || args[1].i < 0 || args[1].i > 65535)
             throw std::runtime_error("invalid listen address");
-        const auto& chain = object(args[2]).text;
-        const auto& key = object(args[3]).text;
+        const auto& chain = textOf(args[2]);
+        const auto& key = textOf(args[3]);
         auto handle = io.handle();
         auto& server = io.listeners[handle];
         try {
@@ -132,10 +132,10 @@ net::Strings perform(CvContext* ctx, CvBuiltin op, const CvValue* args) {
         }
         std::unique_ptr<net::Connection> conn;
         if (op == CV_StdHttpStart) {
-            net::Url url(object(args[1]).text);
+            net::Url url(textOf(args[1]));
             conn = std::make_unique<net::Connection>(activeTask(ctx), "", id == "HEAD");
-            conn->output = net::request(id, url, headers(args[2]), object(args[3]).bytes);
-            const auto& ca = object(args[4]).text;
+            conn->output = net::request(id, url, headers(args[2]), bytesOf(args[3]));
+            const auto& ca = textOf(args[4]);
             if (url.secure)
                 conn->link.tls =
                     net::Tls::open(conn->link.socket, net::clientCredentials(ca), url.host);
@@ -164,7 +164,7 @@ net::Strings perform(CvContext* ctx, CvBuiltin op, const CvValue* args) {
         if (conn.phase != net::Connection::Handling || conn.listener.empty())
             throw std::runtime_error("no HTTP request to answer");
         conn.output = net::response(args[1].i, conn.message.isHead(), headers(args[2]),
-                                    object(args[3]).bytes);
+                                    bytesOf(args[3]));
         conn.phase = net::Connection::Sending;
         return {"ok"};
     }
@@ -186,7 +186,7 @@ net::Strings perform(CvContext* ctx, CvBuiltin op, const CvValue* args) {
 CvValue httpBuiltin(CvContext* ctx, CvBuiltin op, const CvValue* args) {
     if (!ctx->network) ctx->network = std::make_shared<Network>();
     if (op == CV_StdHttpClose) {
-        ctx->network->close(object(args[0]).text);
+        ctx->network->close(textOf(args[0]));
         return cv_void();
     }
     net::Strings result;
@@ -194,7 +194,7 @@ CvValue httpBuiltin(CvContext* ctx, CvBuiltin op, const CvValue* args) {
         result = perform(ctx, op, args);
     } catch (const std::runtime_error& e) {
         if (op == CV_StdHttpReply || op == CV_StdHttpPoll)
-            ctx->network->connections.erase(object(args[0]).text);
+            ctx->network->connections.erase(textOf(args[0]));
         if (ctx->options.profile) ++ctx->metrics.httpErrors;
         return resultArray(ctx, false, std::string("HTTP: ") + e.what());
     }
@@ -209,7 +209,7 @@ CvValue httpBuiltin(CvContext* ctx, CvBuiltin op, const CvValue* args) {
     try {
         auto reply = stringArray(ctx, result);
         if (op == CV_StdHttpListen)
-            ctx->network->listeners.at(result[1]).handle = &object(item(reply, 1));
+            ctx->network->listeners.at(result[1]).handle = &object(field(reply, 1));
         return reply;
     } catch (...) {
         ctx->network->close(result[1]);

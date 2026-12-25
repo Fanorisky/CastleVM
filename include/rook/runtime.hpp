@@ -1,9 +1,11 @@
 #pragma once
-#include "rook/castle.h"
+#include "rook/heap.hpp"
 #include "rook/program.hpp"
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <deque>
+#include <exception>
 #include <functional>
 #include <map>
 #include <memory>
@@ -37,9 +39,16 @@ struct Options {
     Factory platformFactory = nullptr;
     bool headless = false, profile = false, debug = false;
     uint64_t limit = 0, frames = 0;
+    // Loop iterations and calls before the program fails, zero for any number. It slows a page
+    // down far less than limit. The host can set CvHot::turns again after every frame.
+    uint64_t turns = 0;
+    // Extensions that pause the page while they wait. A build with Asyncify compiles the
+    // functions that lead to them so that they can go on afterwards.
+    std::vector<std::string> pausing;
     size_t maxFrames = 4096; // Nested calls before a stack overflow.
     size_t stringBudget = 0; // Total allocated string bytes, zero disables the limit.
     fs::path screenshot, input, assets;
+    bool interpret = false; // Never compile to machine code.
     std::string renderer = "auto";
     bool renderStats = false;
     std::vector<std::string> applicationArgs;
@@ -49,55 +58,36 @@ struct Options {
 fs::path defaultAssets(const fs::path& binary);
 void parseOptions(Options&, const std::vector<std::string>& args);
 void parseOptions(Options&, const std::vector<std::string>& args, bool allowDebug);
-struct HeapObject {
-    bool marked = false;
-    int cls = -1;
-    std::string text;
-    std::vector<uint8_t> bytes;
-    std::vector<CvValue> values;
-};
-struct LocalBuffer {
-    std::unique_ptr<unsigned char[]> storage;
-    size_t bytes = 0;
-};
+// Registers of the interpreter. Frames are contiguous slots in segments that never move.
 struct Frame {
     int fn;
-    Loc loc;
-    std::unique_ptr<CvValue[]> regs;
-    std::chrono::steady_clock::time_point entered;
-    LocalBuffer buffer{};
-    std::vector<LocalBuffer> moreBuffers{};
+    CvSlot* regs;
+    int segment;
+    std::vector<bool> written{}; // Registers with a value, for the debugger.
 };
-// Keep two blocks per size so a nested call can use the same register
-// count as its caller without displacing it. Round larger blocks up to
-// bound the cache to 5,312 slots per context.
-struct RegisterCache {
-    static constexpr size_t exact = 32, step = 16, limit = 256;
-    static constexpr size_t index(size_t count) {
-        return count <= exact ? count : exact + (count - exact + step - 1) / step;
+class Registers {
+    std::vector<std::unique_ptr<CvSlot[]>> segments;
+    std::vector<size_t> sizes;
+    size_t used = 0;
+    int current = -1;
+
+  public:
+    static constexpr size_t segment = 64 * 1024;
+    size_t slots = 0;
+    CvSlot* push(size_t count, int& index) {
+        if (current < 0 || sizes[current] - used < count) grow(count);
+        index = current;
+        auto* regs = segments[current].get() + used;
+        used += count;
+        slots += count;
+        return regs;
     }
-    using Block = std::unique_ptr<CvValue[]>;
-    struct Pair {
-        Block first, second;
-    };
-    std::array<Pair, exact + (limit - exact) / step + 1> blocks{};
-    Block take(size_t count) {
-        if (count <= limit) {
-            auto& pair = blocks[index(count)];
-            if (pair.first) return std::move(pair.first);
-            if (pair.second) return std::move(pair.second);
-            if (count > exact) count = exact + (index(count) - exact) * step;
-        }
-        return std::make_unique_for_overwrite<CvValue[]>(count);
+    void pop(size_t count, const CvSlot* regs, int index) {
+        current = index;
+        used = size_t(regs - segments[index].get());
+        slots -= count;
     }
-    void put(size_t count, Block& block) {
-        if (count > limit) return;
-        auto& pair = blocks[index(count)];
-        if (!pair.first)
-            pair.first = std::move(block);
-        else if (!pair.second)
-            pair.second = std::move(block);
-    }
+    void grow(size_t count);
 };
 struct Stats {
     uint64_t calls = 0, instructions = 0;
@@ -128,26 +118,43 @@ struct Platform {
 struct Worker {
     virtual ~Worker() = default;
     virtual CvContext& context() = 0;
-    virtual void call(int function, const CvValue* args) = 0;
+    virtual void call(int function, CvValue self) = 0;
 };
 std::unique_ptr<Platform> makePlatform(const Options& opts);
 std::string display(const CvContext&, CvValue);
 CvTag tagFor(const std::string& type);
+// CV_RESUMES or CV_CANCELS for a generated task method, otherwise zero.
+int taskMethod(const Function&);
 } // namespace rook
-struct CvContext {
+// A profiled call. The time includes nested calls.
+namespace rook {
+struct Timing {
+    int fn;
+    std::chrono::steady_clock::time_point entered;
+};
+} // namespace rook
+struct CvContext : CvHot {
     CvModule module{};
     rook::Options options;
+    // One record per active call, of interpreted and compiled code alike.
+    std::unique_ptr<CvCall[]> calls;
+    // Active frames of the interpreter. Entry initializes every slot.
     std::vector<rook::Frame> stack;
-    // Only active frames are GC roots. Entry initializes every live slot.
-    rook::RegisterCache registerCache;
-    std::vector<CvValue> scratch;
-    std::vector<std::unique_ptr<rook::HeapObject>> heap;
-    // Unreachable objects never participate in tracing or heapSize(). Allocation
-    // reuses or frees a few at a time, which keeps the pause of a collection short.
-    std::vector<std::unique_ptr<rook::HeapObject>> garbage;
+    rook::Registers registers;
+    std::vector<std::vector<int>> references; // Registers with references, by function.
+    std::vector<std::vector<uint16_t>> layouts; // Fields with references, by class.
+    std::vector<rook::Timing> timings;
+    rook::Heap heap{this, cells, ends};
     std::vector<rook::HeapObject*> markWork;
+    std::deque<rook::TextCell> constants;
+    std::vector<void*> constantTable;
+    // Frames of WebAssembly code, up to the one that the context names.
+    std::unique_ptr<char[]> shadow;
+    // Set while compiled code runs, which keeps references on the machine stack.
+    const char* stackBase = nullptr;
     std::map<int, rook::Stats> stats;
     std::unordered_map<std::string, rook::Binding, rook::BindingHash, std::equal_to<>> bindings;
+    std::vector<const rook::Binding*> externals; // Resolved bindings by index.
     std::unique_ptr<rook::Platform> platform;
     std::shared_ptr<rook::ProcessRegistry> processes;
     std::shared_ptr<rook::Network> network;
@@ -158,10 +165,6 @@ struct CvContext {
     std::unordered_map<rook::HeapObject*, std::chrono::steady_clock::time_point> awaiting;
     bool waitingForIO = false;
     uint64_t ticks = 0, rng = 1;
-    size_t threshold = 256, slots = 0;
-    // Text and byte data allocated since the last collection.
-    size_t freshBytes = 0, byteThreshold = 32 * 1024 * 1024;
-    const char* stackLimit = nullptr;
     size_t stringBytes = 0;
     bool inNative = false;
     std::map<std::string, std::string> pluginRequirements;
@@ -169,27 +172,28 @@ struct CvContext {
     // Called on the starting thread. A worker context has a stop flag.
     std::function<std::unique_ptr<rook::Worker>(const rook::Options&)> makeWorker;
     const std::atomic<int>* stopping = nullptr;
+    const char* scanFrom = nullptr; // End of the stack that a collection reads, if known.
     CvValue pinned = cv_void(); // An extra GC root.
-    bool stackFits(size_t frames, size_t registers) const {
-        const size_t limit = options.maxFrames;
-        return frames <= limit && stack.size() <= limit - frames && registers <= 4194304 &&
-               slots <= 4194304 - registers;
+    // The virtual machine that runs this context, for compiled code.
+    void* machine = nullptr;
+    std::exception_ptr failure; // Thrown through compiled code.
+    CvContext();
+    CvContext(const CvContext&) = delete;
+    // Adopt a module with its string constants, and prepare the call records.
+    void load(const CvModule&, const CvText* strings, size_t count);
+    int depth() const { return calls ? int(top - calls.get()) + 1 : 0; }
+    const CvSite& site(int record) const { return module.sites[calls[record].site]; }
+    // Returns memory for a cell, after a collection when one is due.
+    void* cell(size_t bytes, bool owner = false) {
+        if (options.profile) ++metrics.allocations;
+        if (!inNative && heap.full()) [[unlikely]] collect();
+        return heap.take(bytes, owner);
     }
-    bool canEnter(int fn) const { return stackFits(1, module.functions[fn].registers); }
-    void tick(rook::Loc at) {
-        auto& frame = stack.back();
-        frame.loc = at;
-        ++ticks;
-        if (options.limit && ticks > options.limit) [[unlikely]]
-            throw std::runtime_error("instruction limit exceeded");
-        if (options.profile) [[unlikely]]
-            ++stats[frame.fn].instructions;
-    }
-    bool needsCollection() const {
-        return heap.size() >= threshold || freshBytes >= byteThreshold;
-    }
-    CvValue allocate(CvTag);
     void collect(const CvValue* arguments = nullptr, size_t count = 0);
+    // Does not look at what earlier calls left on the stack below an address.
+    void collectAbove(const char* from);
+    // Note where the machine stack of this thread ends before running compiled code on it.
+    void enterThread();
     std::string trace() const;
     void finish();
     // Declared last, so that destruction joins the workers first.

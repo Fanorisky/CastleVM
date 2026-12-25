@@ -617,12 +617,12 @@ std::vector<Piece> replacement(const Pattern& pattern, const std::string& source
 CvValue regexBuiltin(CvContext* ctx, CvBuiltin op, const CvValue* args) {
     std::vector<std::string> reply{"ok"};
     try {
-        const auto compiled = pattern(ctx, object(args[0]).text, object(args[1]).text);
+        const auto compiled = pattern(ctx, textOf(args[0]), textOf(args[1]));
         if (op == CV_StdRegexCompile) {
             reply.insert(reply.end(), compiled->names.begin(), compiled->names.end());
             return stringArray(ctx, reply);
         }
-        const auto& text = object(args[2]).text;
+        const auto& text = textOf(args[2]);
         if (op == CV_StdRegexFind) {
             size_t offset = 0;
             int64_t index = 0;
@@ -651,7 +651,7 @@ CvValue regexBuiltin(CvContext* ctx, CvBuiltin op, const CvValue* args) {
             reply.push_back(text.substr(copied));
             return stringArray(ctx, reply);
         }
-        const auto pieces = replacement(*compiled, object(args[3]).text);
+        const auto pieces = replacement(*compiled, textOf(args[3]));
         std::string output;
         each(*compiled, text, args[4].i, [&](const Captures& match) {
             output.append(text, copied, match[0] - copied);

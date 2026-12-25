@@ -5,7 +5,9 @@
 #include "threads.hpp"
 #include "rook/plugin_contract.hpp"
 #include "rook/host.hpp"
+#include <utility>
 #include <algorithm>
+#include <cctype>
 #include <charconv>
 #include <cmath>
 #include <cstring>
@@ -31,9 +33,9 @@ using namespace rook;
 static_assert(sizeof(float) == 4 && std::numeric_limits<float>::is_iec559);
 namespace {
 using namespace std::string_literals;
-using detail::bounds;
 using detail::object;
 using detail::stringValue;
+using detail::textOf;
 } // namespace
 
 CvValue rook::detail::stringValue(CvContext* ctx, std::string text) {
@@ -42,10 +44,49 @@ CvValue rook::detail::stringValue(CvContext* ctx, std::string text) {
             throw std::runtime_error("string allocation budget exceeded");
         ctx->stringBytes += text.size();
     }
-    auto v = ctx->allocate(CV_STRING);
-    ctx->freshBytes += text.size();
-    object(v).text = std::move(text);
+    auto* cell = new (ctx->cell(sizeof(TextCell), true)) TextCell{{{CV_TEXT_CELL, 0, 0, 0, 0}}, std::move(text)};
+    ctx->heap.charge(cell->text.size());
+    CvValue v;
+    v.tag = CV_STRING;
+    v.obj = cell;
     return v;
+}
+CvValue rook::detail::handle(CvContext& ctx, HeapObject* parent) {
+    CvValue v;
+    v.tag = CV_HANDLE;
+    ctx.heap.charge(Heap::resource);
+    v.obj = new (ctx.cell(sizeof(HandleCell))) HandleCell{{{CV_HANDLE_CELL, 0, 0, 0, 0}}, parent};
+    return v;
+}
+namespace {
+const CvClass& classOf(const HeapObject& o) {
+    return Heap::of(&o).context->module.classes[o.head.cls];
+}
+void requireField(const HeapObject& o, int64_t i) {
+    if (uint64_t(i) >= uint64_t(classOf(o).count)) cv_bounds_error(i, classOf(o).count);
+}
+} // namespace
+CvValue rook::detail::field(CvValue v, int64_t i) {
+    if (v.tag != CV_OBJECT) {
+        const auto values = valuesOf(v);
+        if (uint64_t(i) >= values.size()) cv_bounds_error(i, int64_t(values.size()));
+        return values[size_t(i)];
+    }
+    auto& o = object(v);
+    requireField(o, i);
+    return boxed(fields(&o)[i], classOf(o).fields[i]);
+}
+void rook::detail::setField(CvValue v, int64_t i, CvValue value) {
+    if (v.tag != CV_OBJECT) {
+        const auto values = valuesOf(v);
+        if (uint64_t(i) >= values.size()) cv_bounds_error(i, int64_t(values.size()));
+        if (value.tag != arrayOf(v).head.elem) throw std::runtime_error("wrong element type");
+        return values.set(size_t(i), value);
+    }
+    auto& o = object(v);
+    requireField(o, i);
+    if (value.tag != classOf(o).fields[i]) throw std::runtime_error("wrong field type");
+    fields(&o)[i] = slot(value);
 }
 
 namespace rook {
@@ -66,6 +107,8 @@ std::string display(const CvContext& ctx, CvValue v) {
         return std::to_string(v.i);
     case CV_FLOAT32:
     case CV_FLOAT: {
+        // Compilers disagree about the sign.
+        if (std::isnan(v.tag == CV_FLOAT32 ? double(v.f32) : v.f)) return "nan";
         char buffer[128];
         auto result = v.tag == CV_FLOAT32 ? std::to_chars(buffer, buffer + sizeof buffer, v.f32)
                                           : std::to_chars(buffer, buffer + sizeof buffer, v.f);
@@ -74,15 +117,15 @@ std::string display(const CvContext& ctx, CvValue v) {
     case CV_BOOL:
         return v.i ? "true" : "false";
     case CV_STRING:
-        return object(v).text;
+        return textOf(v);
     case CV_BYTES:
-        return "<bytes=" + std::to_string(object(v).bytes.size()) + ">";
+        return "<bytes=" + std::to_string(detail::bytesOf(v).size()) + ">";
     case CV_ARRAY:
-        return "[length=" + std::to_string(object(v).values.size()) + "]";
+        return "[length=" + std::to_string(detail::valuesOf(v).size()) + "]";
     case CV_HANDLE:
         return "<handle>";
     case CV_OBJECT:
-        return "<"s + ctx.module.classes[object(v).cls].name + ">";
+        return "<" + displayName(ctx.module.classes[object(v).head.cls].name) + ">";
     default:
         return "<void>";
     }
@@ -119,6 +162,8 @@ void parseOptions(Options& o, const std::vector<std::string>& args, bool allowDe
             o.debug = true;
         else if (flag == "--profile")
             o.profile = true;
+        else if (flag == "--interpret")
+            o.interpret = true;
         else if (flag == "--trust-plugins")
             o.trustPlugins = true;
         else if (flag == "--plugin")
@@ -145,6 +190,28 @@ void parseOptions(Options& o, const std::vector<std::string>& args, bool allowDe
 void parseOptions(Options& o, const std::vector<std::string>& args) {
     parseOptions(o, args, false);
 }
+std::string displayName(std::string_view text) {
+    constexpr std::string_view marker = "$file";
+    std::string out;
+    while (!text.empty()) {
+        auto start = text.find(marker);
+        out += text.substr(0, start);
+        if (start == text.npos) break;
+        text.remove_prefix(start);
+        size_t end = marker.size();
+        while (end < text.size() && !text.substr(end).starts_with("::") &&
+               (std::isalnum(static_cast<unsigned char>(text[end])) || text[end] == '_' ||
+                text[end] == '$' || text[end] == ':'))
+            ++end;
+        if (text.substr(end).starts_with("::")) {
+            text.remove_prefix(end + 2);
+        } else {
+            out += marker;
+            text.remove_prefix(marker.size());
+        }
+    }
+    return out;
+}
 } // namespace rook
 namespace rook::detail {
 namespace {
@@ -157,11 +224,9 @@ std::string_view taskName(std::string_view name, std::string_view method) {
     name.remove_suffix(method.size());
     return name;
 }
-HeapObject* taskReceiver(CvContext* ctx, const Frame& frame, std::string_view method) {
-    const auto& fn = ctx->module.functions[frame.fn];
-    if (fn.params && frame.regs[0].tag == CV_OBJECT && !taskName(fn.name, method).empty())
-        return static_cast<HeapObject*>(frame.regs[0].obj);
-    return nullptr;
+HeapObject* taskReceiver(CvContext* ctx, int record, int method) {
+    if (ctx->module.functions[ctx->site(record).function].task != method) return nullptr;
+    return static_cast<HeapObject*>(ctx->calls[record].self);
 }
 void releaseTask(CvContext* ctx, HeapObject* task) {
     releaseProcesses(ctx, task);
@@ -172,39 +237,80 @@ void releaseTask(CvContext* ctx, HeapObject* task) {
 }
 } // namespace
 HeapObject* activeTask(CvContext* ctx) {
-    for (auto it = ctx->stack.rbegin(); it != ctx->stack.rend(); ++it)
-        if (auto* task = taskReceiver(ctx, *it, ".resume")) return task;
+    for (int i = ctx->depth(); i-- > 0;)
+        if (auto* task = taskReceiver(ctx, i, CV_RESUMES)) return task;
     return nullptr;
 }
 } // namespace rook::detail
 
 namespace {
-// Keep small backing stores for the next value, with no outgoing references,
-// class metadata or contents. Free one more object when the heap cannot use them
-// all before the next collection.
-std::unique_ptr<HeapObject> recycle(CvContext& ctx) {
-    auto& garbage = ctx.garbage;
-    if (garbage.empty()) return nullptr;
-    auto ptr = std::move(garbage.back());
-    garbage.pop_back();
-    if (!garbage.empty() && ctx.heap.size() + garbage.size() > ctx.threshold) garbage.pop_back();
-    ptr->values.clear();
-    ptr->text.clear();
-    ptr->bytes.clear();
-    ptr->cls = -1;
-    return ptr;
+#if defined(__SANITIZE_ADDRESS__) || defined(__has_feature)
+#define CASTLE_UNCHECKED __attribute__((no_sanitize("address"), noinline))
+#else
+#define CASTLE_UNCHECKED __attribute__((noinline))
+#endif
+template <class Visit>
+CASTLE_UNCHECKED void scanWords(const char* from, const char* base, Visit&& visit) {
+    if (!from) from = static_cast<const char*>(__builtin_frame_address(0));
+    auto* word = reinterpret_cast<const uintptr_t*>(uintptr_t(from) & ~(sizeof(uintptr_t) - 1));
+    for (; reinterpret_cast<const char*>(word) < base; ++word)
+        visit(*word);
+}
+template <class Visit>
+CASTLE_UNCHECKED void scanStack(const char* from, const char* base, Visit&& visit) {
+    // Spill registers of the callers, which can hold the only reference to a cell.
+    __builtin_unwind_init();
+    scanWords(from, base, visit);
+#if defined(__GNUC__) || defined(__clang__)
+    __asm__ volatile("");
+#endif
 }
 } // namespace
-CvValue CvContext::allocate(CvTag tag) {
-    if (options.profile) ++metrics.allocations;
-    if (!inNative && needsCollection()) collect();
-    auto spare = recycle(*this);
-    auto& ptr = heap.emplace_back(std::move(spare));
-    if (!ptr) ptr = std::make_unique<HeapObject>();
-    CvValue v;
-    v.tag = tag;
-    v.obj = ptr.get();
-    return v;
+
+int rook::taskMethod(const Function& f) {
+    if (!f.params || tagFor(f.regs[0].type) != CV_OBJECT) return 0;
+    return !detail::taskName(f.name, ".resume").empty()   ? CV_RESUMES
+           : !detail::taskName(f.name, ".cancel").empty() ? CV_CANCELS
+                                                          : 0;
+}
+void rook::Registers::grow(size_t count) {
+    // Reuse the next segment when it is large enough. Later ones are empty.
+    if (size_t(current + 1) < segments.size() && sizes[current + 1] >= count) {
+        ++current;
+        used = 0;
+        return;
+    }
+    segments.resize(size_t(current + 1));
+    sizes.resize(size_t(current + 1));
+    const size_t size = std::max(segment, count);
+    segments.push_back(std::make_unique_for_overwrite<CvSlot[]>(size));
+    sizes.push_back(size);
+    ++current;
+    used = 0;
+}
+CvContext::CvContext() : CvHot{} {}
+void CvContext::load(const CvModule& next, const CvText* strings, size_t count) {
+    module = next;
+    layouts.assign(size_t(module.classCount), {});
+    for (int i = 0; i < module.classCount; ++i)
+        for (int j = 0; j < module.classes[i].count; ++j)
+            if (managed(module.classes[i].fields[j])) layouts[i].push_back(uint16_t(j));
+    // Older code keeps the constants it started with.
+    constantTable.clear();
+    externals.clear();
+    externals.reserve(64);
+    for (size_t i = 0; i < count; ++i) {
+        auto& cell = constants.emplace_back(
+            TextCell{{{CV_TEXT_CELL, 0, 0, Heap::constant, 0}}, {strings[i].text, strings[i].size}});
+        constantTable.push_back(&cell);
+    }
+    this->strings = constantTable.data();
+    if (calls) return;
+    calls = std::make_unique<CvCall[]>(options.maxFrames + 1);
+    top = calls.get() - 1;
+    limit = calls.get() + options.maxFrames;
+    static constexpr int running = 0;
+    stop = &running;
 }
 void CvContext::collect(const CvValue* arguments, size_t count) {
     detail::checkStopped(*this);
@@ -214,27 +320,57 @@ void CvContext::collect(const CvValue* arguments, size_t count) {
     const size_t before = measure ? heap.size() : 0;
     auto& work = markWork;
     work.clear();
-    size_t liveBytes = 0;
-    auto mark = [&](CvValue v) {
-        if (!detail::managed(v.tag)) return;
-        auto& o = object(v);
-        if (!o.marked) {
-            o.marked = true;
-            work.push_back(&o);
-        }
+    heap.begin();
+    auto mark = [&](void* cell) {
+        auto* o = static_cast<HeapObject*>(cell);
+        if (o && heap.mark(o)) work.push_back(o);
+    };
+    // Any word on the machine stack can hide a reference, also into the middle of a cell.
+    auto guess = [&](uintptr_t word) {
+        auto* o = heap.find(word);
+        if (!o || !heap.mark(o)) return;
+        work.push_back(o);
     };
     for (auto& frame : stack)
-        for (int i = 0; i < module.functions[frame.fn].registers; ++i)
-            mark(frame.regs[i]);
-    mark(pinned);
+        for (int i : references[frame.fn])
+            mark(frame.regs[i].obj);
+    if (managed(pinned.tag)) mark(pinned.obj);
     for (size_t i = 0; i < count; ++i)
-        mark(arguments[i]);
+        if (managed(arguments[i].tag)) mark(arguments[i].obj);
+    if (stackBase) scanStack(scanFrom, stackBase, guess);
+    if (shadow) scanWords(shadow.get(), static_cast<const char*>(frame), guess);
     while (!work.empty()) {
         auto* o = work.back();
         work.pop_back();
-        liveBytes += o->text.capacity() + o->bytes.capacity();
-        for (auto v : o->values)
-            mark(v);
+        switch (o->head.kind) {
+        case CV_OBJECT_CELL: {
+            auto* slots = fields(o);
+            for (int i : layouts[o->head.cls])
+                mark(slots[i].obj);
+            break;
+        }
+        case CV_ARRAY_CELL: {
+            auto* array = reinterpret_cast<CvArray*>(o);
+            if (!array->data) break;
+            heap.mark(reinterpret_cast<HeapObject*>(static_cast<CvHeader*>(array->data) - 1));
+            if (managed(o->head.elem))
+                for (CvLength i = 0; i < array->length; ++i)
+                    mark(static_cast<CvSlot*>(array->data)[i].obj);
+            break;
+        }
+        case CV_HANDLE_CELL:
+            mark(static_cast<HandleCell*>(o)->parent);
+            break;
+        case CV_BUFFER_CELL:
+            // Compiled code can hold on to the elements without their array.
+            if (managed(o->head.elem)) {
+                auto [data, words] = heap.words(o);
+                for (size_t i = 0; i < words; ++i) guess(data[i]);
+            }
+            break;
+        default:
+            break;
+        }
     }
     // Sweep each weak registry once, while all marks are still readable.
     if (processes) detail::releaseProcesses(this, nullptr);
@@ -242,50 +378,38 @@ void CvContext::collect(const CvValue* arguments, size_t count) {
     if (streams) detail::releaseStreams(this, nullptr);
     if (plugins) detail::collectPlugins(*this);
     if (threads) detail::releaseThreads(this);
-    auto expired = [](const auto& item) { return item.first && !item.first->marked; };
+    auto expired = [&](const auto& item) { return item.first && !heap.marked(item.first); };
     if (!suspended.empty()) std::erase_if(suspended, expired);
     if (!awaiting.empty()) std::erase_if(awaiting, expired);
-    std::erase_if(heap, [&](auto& ptr) {
-        if (ptr->marked) {
-            ptr->marked = false;
-            return false;
-        }
-        // Return large backing stores to the system at once.
-        if (ptr->values.capacity() > 16 || ptr->text.capacity() > 64 || ptr->bytes.capacity() > 64)
-            ptr.reset();
-        else
-            garbage.push_back(std::move(ptr));
-        return true;
-    });
+    heap.finish();
     if (work.capacity() > 4096) std::vector<HeapObject*>().swap(work);
-    threshold = std::max(size_t(256), heap.size() * 2);
-    freshBytes = 0;
-    byteThreshold = std::max(size_t(32 * 1024 * 1024), liveBytes);
     if (measure) {
         const double pauseMs =
             std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started)
                 .count();
+        const size_t after = heap.size();
         ++metrics.collections;
         metrics.gcMs += pauseMs;
-        metrics.reclaimed += before - heap.size();
-        std::cerr << "Castle GC event: heap_before=" << before << " heap_after=" << heap.size()
-                  << " reclaimed=" << before - heap.size() << " pause_ms=" << pauseMs << '\n';
+        metrics.reclaimed += before - after;
+        std::cerr << "Castle GC event: heap_before=" << before << " heap_after=" << after
+                  << " reclaimed=" << before - after << " pause_ms=" << pauseMs << '\n';
     }
 }
 std::string CvContext::trace() const {
     std::ostringstream out;
     constexpr size_t newest = 24, oldest = 8;
-    for (auto it = stack.rbegin(); it != stack.rend(); ++it) {
-        if (size_t(it - stack.rbegin()) == newest && stack.size() > newest + oldest) {
-            out << "\n  ... " << stack.size() - newest - oldest << " more calls";
-            it = stack.rend() - oldest;
+    const size_t active = size_t(depth());
+    for (size_t shown = 0; shown < active; ++shown) {
+        if (shown == newest && active > newest + oldest) {
+            out << "\n  ... " << active - newest - oldest << " more calls";
+            shown = active - oldest;
         }
-        auto l = it->loc;
-        const std::string_view name = module.functions[it->fn].name;
+        const auto& l = site(int(active - 1 - shown));
+        const std::string_view name = module.functions[l.function].name;
         auto operation = detail::taskName(name, ".resume");
         out << "\n  at ";
-        if (!operation.empty()) out << "async " << operation;
-        else out << name;
+        if (!operation.empty()) out << "async " << displayName(operation);
+        else out << displayName(name);
         out << " (" << module.files[l.file] << ":" << l.line << ":" << l.column << ")";
     }
     return out.str();
@@ -312,7 +436,7 @@ void CvContext::finish() {
     std::cerr << "calls\tinstructions\tinclusive ms\tfunction\n";
     for (auto& [id, s] : stats)
         std::cerr << s.calls << "\t" << s.instructions << "\t" << s.seconds * 1000 << "\t"
-                  << module.functions[id].name << "\n";
+                  << displayName(module.functions[id].name) << "\n";
 }
 namespace {
 // Compiled code also uses the machine stack. Keep room for the runtime, a native
@@ -344,176 +468,238 @@ const char* findStackLimit() {
 #endif
     return low ? low + stackReserve : nullptr;
 }
-bool machineStackFits(const CvContext& ctx, size_t frames) {
-    // Shallow calls always fit, so small stacks keep working as before.
-    if (ctx.stack.size() + frames <= 256) return true;
+} // namespace
+// GCC writes wrong unwind data for Windows when a function that saves vector registers asks
+// for its frame address, so callers must not take this in.
+__attribute__((noinline)) void CvContext::enterThread() {
+    const char* here = static_cast<const char*>(__builtin_frame_address(0));
+    const char* low = findStackLimit();
+    // Keep shallow calls possible on a small stack.
+    if (low && here - (low - stackReserve) < ptrdiff_t(2 * stackReserve))
+        low -= stackReserve - std::max<ptrdiff_t>(here - (low - stackReserve), 0) / 4;
+    stackLimit = low;
+    stackBase = here;
 #if defined(__EMSCRIPTEN__)
     // The engine keeps its own call stack, which it does not report.
-    if (ctx.stack.size() + frames > 1024) return false;
+    limit = calls.get() + std::min<size_t>(options.maxFrames, 1024);
 #endif
-    return static_cast<const char*>(__builtin_frame_address(0)) > ctx.stackLimit;
 }
-} // namespace
-int cv_stack_fits(const CvContext* ctx, size_t frames, size_t registers) {
-    return ctx->stackFits(frames, registers) && machineStackFits(*ctx, frames);
+void cv_tick(CvContext* ctx, CvCall* call, uint32_t site) {
+    call->site = site;
+    ctx->top = call;
+    ++ctx->ticks;
+    if (ctx->options.limit && ctx->ticks > ctx->options.limit) [[unlikely]]
+        throw std::runtime_error("instruction limit exceeded");
+    if (ctx->options.profile) ++ctx->stats[ctx->module.sites[site].function].instructions;
 }
-CvValue* cv_enter(CvContext* ctx, int fn, const CvValue* args) {
-    auto& f = ctx->module.functions[fn];
-    if (ctx->stack.empty()) ctx->stackLimit = findStackLimit();
-    if (!ctx->canEnter(fn) || !machineStackFits(*ctx, 1)) throw std::runtime_error("stack overflow");
-    detail::checkStopped(*ctx);
-    Frame frame{fn, {}, ctx->registerCache.take(f.registers), {}};
-    if (f.params) std::copy_n(args, f.params, frame.regs.get());
-    std::fill_n(frame.regs.get() + f.params, f.registers - f.params, cv_void());
-    if (ctx->options.profile) {
-        frame.entered = std::chrono::steady_clock::now();
-        ++ctx->stats[fn].calls;
-        if (auto* task = detail::taskReceiver(ctx, frame, ".resume")) {
-            ++ctx->metrics.resumes;
-            ctx->suspended.erase(task);
-        }
+void cv_profile_enter(CvContext* ctx, CvCall* call, int function) {
+    if (!ctx->options.profile) return;
+    ctx->timings.push_back({function, std::chrono::steady_clock::now()});
+    ++ctx->stats[function].calls;
+    if (ctx->module.functions[function].task == CV_RESUMES) {
+        ++ctx->metrics.resumes;
+        ctx->suspended.erase(static_cast<HeapObject*>(call->self));
     }
-    ctx->slots += f.registers;
-    ctx->stack.push_back(std::move(frame));
-    return ctx->stack.back().regs.get();
 }
-void cv_tick(CvContext* ctx, int file, int line, int column) {
-    ctx->tick({file, line, column});
-}
-CvValue cv_leave(CvContext* ctx, CvValue value) {
-    auto& frame = ctx->stack.back();
-    if (ctx->options.profile) {
-        auto now = std::chrono::steady_clock::now();
-        double elapsed = std::chrono::duration<double>(now - frame.entered).count();
-        ctx->stats[frame.fn].seconds += elapsed;
-        if (auto* task = detail::taskReceiver(ctx, frame, ".resume")) {
-            ctx->metrics.resumeMs += elapsed * 1000;
-            if (value.tag == CV_BOOL && value.i) {
-                ctx->suspended.emplace(task, now);
-                ctx->metrics.queuePeak = std::max<uint64_t>(ctx->metrics.queuePeak, ctx->suspended.size());
-            }
-        }
+void cv_profile_leave(CvContext* ctx, CvCall* call, int suspended) {
+    if (!ctx->options.profile) return;
+    const auto now = std::chrono::steady_clock::now();
+    const auto [function, entered] = ctx->timings.back();
+    ctx->timings.pop_back();
+    const double elapsed = std::chrono::duration<double>(now - entered).count();
+    ctx->stats[function].seconds += elapsed;
+    if (ctx->module.functions[function].task != CV_RESUMES) return;
+    ctx->metrics.resumeMs += elapsed * 1000;
+    if (suspended) {
+        ctx->suspended.emplace(static_cast<HeapObject*>(call->self), now);
+        ctx->metrics.queuePeak =
+            std::max<uint64_t>(ctx->metrics.queuePeak, ctx->suspended.size());
     }
-    size_t size = ctx->module.functions[frame.fn].registers;
-    ctx->slots -= size;
-    ctx->registerCache.put(size, frame.regs);
-    ctx->stack.pop_back();
-    return value;
+}
+void* cv_cell(CvContext* ctx, size_t bytes) {
+    return ctx->cell(bytes);
+}
+CvArray* cv_new_array(CvContext* ctx, int tag, int64_t n) {
+    auto* array = static_cast<CvArray*>(ctx->cell(sizeof(CvArray)));
+    // The heap never collects by itself, so the array needs no root yet.
+    void* data = n ? ctx->heap.takeBuffer(size_t(n) * elementSize(tag), tag) : nullptr;
+    *array = {{CV_ARRAY_CELL, 0, uint8_t(tag), 0, 0}, CvLength(n), data, CvLength(n)};
+    return array;
+}
+void cv_grow(CvContext* ctx, CvArray* array, int tag) {
+    if (!array->length) array->head.elem = uint8_t(tag);
+    if (!ctx->inNative && ctx->heap.full()) ctx->collect();
+    const size_t size = elementSize(array->head.elem);
+    const int64_t capacity = std::max<int64_t>(4, int64_t(array->length) * 2);
+    if (uint64_t(capacity) > uint64_t(PTRDIFF_MAX) / 16 / size)
+        throw std::runtime_error("array capacity exceeded");
+    void* data = ctx->heap.takeBuffer(size_t(capacity) * size, array->head.elem);
+    if (array->length) std::memcpy(data, array->data, size_t(array->length) * size);
+    ctx->heap.discard(array->data);
+    array->data = data;
+    array->capacity = CvLength(capacity);
+}
+void* cv_grow_buffer(CvContext* ctx, void* previous, int64_t* capacity, size_t stride,
+                     int64_t hint) {
+    if (!capacity || !stride) throw std::runtime_error("invalid local buffer");
+    // Bound the first reservation even when the loop limit is supplied by
+    // untrusted input. Large buffers grow only as their elements are produced.
+    const size_t maximum = std::min<uint64_t>(INT64_MAX, PTRDIFF_MAX / 2 / stride);
+    const size_t old = previous ? size_t(*capacity) : 0;
+    if (old >= maximum) throw std::runtime_error("array capacity exceeded");
+    const size_t initial = std::max(size_t(1), size_t(1024 * 1024) / stride);
+    const size_t count = old ? (old > maximum / 2 ? maximum : old * 2)
+                             : std::min<uint64_t>(hint > 0 ? hint : 1, initial);
+    if (!ctx->inNative && ctx->heap.full()) ctx->collect();
+    void* storage = ctx->heap.takeBuffer(count * stride, CV_VOID);
+    if (previous) {
+        std::memcpy(storage, previous, old * stride);
+        ctx->heap.discard(previous);
+    }
+    *capacity = int64_t(count);
+    return storage;
+}
+void cv_remove_at(CvArray* array, int64_t i) {
+    if (uint64_t(i) >= uint64_t(array->length)) cv_bounds_error(i, array->length);
+    const size_t size = elementSize(array->head.elem);
+    auto* data = static_cast<char*>(array->data);
+    --array->length;
+    std::memmove(data + size_t(i) * size, data + size_t(i + 1) * size,
+                 size_t(array->length - i) * size);
+}
+int cv_same_text(const void* a, const void* b) {
+    return a == b || static_cast<const TextCell*>(a)->text == static_cast<const TextCell*>(b)->text;
+}
+int cv_same_bytes(const void* a, const void* b) {
+    return a == b ||
+           static_cast<const BytesCell*>(a)->bytes == static_cast<const BytesCell*>(b)->bytes;
+}
+int64_t cv_text_length(void* text) {
+    auto& cell = *static_cast<TextCell*>(text);
+    if (cell.length < 0) cell.length = detail::utf8Count(cell.text);
+    return cell.length;
+}
+int64_t cv_bytes_length(const void* bytes) {
+    return int64_t(static_cast<const BytesCell*>(bytes)->bytes.size());
+}
+void* cv_join(CvContext* ctx, void* a, void* b) {
+    const auto& left = static_cast<TextCell*>(a)->text;
+    const auto& right = static_cast<TextCell*>(b)->text;
+    std::string text;
+    text.reserve(left.size() + right.size());
+    text += left;
+    text += right;
+    return stringValue(ctx, std::move(text)).obj;
+}
+int cv_find_method(CvContext* c, const void* receiver, int signature) {
+    const auto* table = c->module.classes[static_cast<const CvHeader*>(receiver)->cls].dispatch;
+    for (; *table >= 0; table += 2)
+        if (*table == signature) return table[1];
+    throw std::runtime_error("missing interface implementation");
 }
 CvValue cv_string(CvContext* c, const char* s) {
     return stringValue(c, s);
 }
 CvValue cv_bytes(CvContext* c, size_t size, const uint8_t* data) {
     if (size && !data) throw std::runtime_error("missing byte data");
-    auto value = c->allocate(CV_BYTES);
-    if (size) detail::object(value).bytes.assign(data, data + size);
-    c->freshBytes += size;
+    std::vector<uint8_t> copy(data, data + size);
+    CvValue value;
+    value.tag = CV_BYTES;
+    value.obj = new (c->cell(sizeof(BytesCell), true)) BytesCell{{{CV_BYTES_CELL, 0, 0, 0, 0}}, std::move(copy)};
+    c->heap.charge(size);
     return value;
 }
 const uint8_t* cv_bytes_data(CvValue value) {
-    if (value.tag != CV_BYTES) throw std::runtime_error("expected Bytes");
-    const auto& bytes = detail::object(value).bytes;
-    return bytes.data();
+    return detail::bytesOf(value).data();
 }
 size_t cv_bytes_size(CvValue value) {
-    if (value.tag != CV_BYTES) throw std::runtime_error("expected Bytes");
-    return detail::object(value).bytes.size();
+    return detail::bytesOf(value).size();
 }
 const char* cv_chars(CvValue v) {
-    return object(v).text.c_str();
+    return textOf(v).c_str();
 }
 CvValue cv_array(CvContext* c, int n, const CvValue* args) {
-    auto v = c->allocate(CV_ARRAY);
-    if (n) object(v).values.assign(args, args + n);
+    const int tag = n ? args[0].tag : CV_VOID;
+    for (int i = 0; i < n; ++i)
+        if (args[i].tag != tag || tag == CV_VOID) throw std::runtime_error("mixed array elements");
+    CvValue v;
+    v.tag = CV_ARRAY;
+    v.obj = cv_new_array(c, tag, n);
+    const Elements values(detail::arrayOf(v));
+    for (int i = 0; i < n; ++i)
+        values.set(size_t(i), args[i]);
     return v;
 }
 CvValue cv_new(CvContext* c, int cls, int n, const CvValue* args) {
-    auto v = cv_array(c, n, args);
+    if (cls < 0 || cls >= c->module.classCount || n != c->module.classes[cls].count)
+        throw std::runtime_error("invalid object layout");
+    const auto& layout = c->module.classes[cls];
+    for (int i = 0; i < n; ++i)
+        if (args[i].tag != layout.fields[i]) throw std::runtime_error("wrong field type");
+    auto* o = static_cast<HeapObject*>(
+        c->cell(sizeof(CvHeader) + size_t(std::max(layout.reserve, 1)) * sizeof(CvSlot)));
+    o->head = {CV_OBJECT_CELL, 0, 0, 0, cls};
+    for (int i = 0; i < n; ++i)
+        fields(o)[i] = slot(args[i]);
+    CvValue v;
     v.tag = CV_OBJECT;
-    object(v).cls = cls;
+    v.obj = o;
     return v;
 }
-CvValue cv_extend(CvValue parent, int base, int derived, int count, const CvValue* fields) {
-    auto& instance = object(parent);
-    if (parent.tag != CV_OBJECT || instance.cls != base)
-        throw std::runtime_error("constructor base class mismatch");
-    if (count) instance.values.insert(instance.values.end(), fields, fields + count);
-    instance.cls = derived;
-    return parent;
-}
-void cv_bounds_error(int64_t index, size_t length) {
+void cv_bounds_error(int64_t index, int64_t length) {
     throw std::runtime_error("index " + std::to_string(index) + " out of bounds for length " +
                              std::to_string(length));
 }
-void* cv_grow_buffer(CvContext* ctx, void* previous, int64_t* capacity, size_t stride,
-                     int64_t hint) {
-    if (ctx->stack.empty() || !capacity || !stride)
-        throw std::runtime_error("invalid local buffer");
-    auto& frame = ctx->stack.back();
-    auto* buffer = &frame.buffer;
-    if (!previous) {
-        if (buffer->storage) buffer = &frame.moreBuffers.emplace_back();
-    } else if (previous != buffer->storage.get()) {
-        auto it = std::ranges::find_if(
-            frame.moreBuffers, [&](const LocalBuffer& b) { return previous == b.storage.get(); });
-        if (it == frame.moreBuffers.end()) throw std::runtime_error("unknown local buffer");
-        buffer = &*it;
-    }
-    // Bound the first reservation even when the loop limit is supplied by
-    // untrusted input. Large buffers grow only as their elements are produced.
-    size_t maximum = std::min<uint64_t>(INT64_MAX, PTRDIFF_MAX / stride);
-    size_t old = buffer->bytes / stride;
-    if (old >= maximum || buffer->bytes % stride)
-        throw std::runtime_error("array capacity exceeded");
-    size_t initial = std::max(size_t(1), size_t(1024 * 1024) / stride);
-    size_t count = old ? (old > maximum / 2 ? maximum : old * 2)
-                       : std::min<uint64_t>(hint > 0 ? hint : 1, initial);
-    size_t bytes = count * stride;
-    auto storage = std::make_unique_for_overwrite<unsigned char[]>(bytes);
-    if (previous) std::memcpy(storage.get(), previous, buffer->bytes);
-    buffer->storage = std::move(storage);
-    buffer->bytes = bytes;
-    *capacity = int64_t(count);
-    return buffer->storage.get();
+void cv_pop_error() {
+    throw std::runtime_error("pop from empty array");
+}
+void cv_division_error(int remainder) {
+    throw std::runtime_error(remainder ? "remainder by zero" : "division by zero");
+}
+void cv_layout_error() {
+    throw std::runtime_error("constructor base class mismatch");
+}
+void cv_shift_error(int64_t count) {
+    throw std::runtime_error("shift count " + std::to_string(count) + " is outside 0 to 63");
+}
+void cv_overflow(CvContext* ctx, CvCall* call) {
+    ctx->top = call - 1;
+    throw std::runtime_error("stack overflow");
 }
 CvValue cv_get(CvValue obj, int64_t i) {
-    return detail::item(obj, i);
+    return detail::field(obj, i);
 }
 void cv_set(CvValue obj, int64_t i, CvValue v) {
-    detail::item(obj, i) = v;
-}
-int cv_dispatch(CvContext* c, CvValue v, int signature) {
-    const auto* table = c->module.classes[object(v).cls].dispatch;
-    for (; *table >= 0; table += 2)
-        if (*table == signature) return table[1];
-    throw std::runtime_error("missing interface implementation");
-}
-int cv_method(CvContext* c, CvValue v, int slot) {
-    return c->module.classes[object(v).cls].methods[slot];
+    detail::setField(obj, i, v);
 }
 CvValue cv_length(CvValue v) {
-    return detail::length(v);
+    return cv_int(v.tag == CV_STRING  ? cv_text_length(&object(v))
+                  : v.tag == CV_BYTES ? cv_bytes_length(&object(v))
+                                      : int64_t(detail::arrayOf(v).length));
 }
 void cv_push(CvValue v, CvValue item) {
-    object(v).values.push_back(item);
+    auto& array = detail::arrayOf(v);
+    if (array.length && item.tag != array.head.elem) throw std::runtime_error("wrong element type");
+    if (array.length == array.capacity || (!array.length && item.tag != array.head.elem)) {
+        array.capacity = array.length;
+        cv_grow(Heap::of(&object(v)).context, &array, item.tag);
+    }
+    Elements(array).set(size_t(array.length++), item);
 }
 CvValue cv_pop(CvValue v) {
-    auto& a = object(v).values;
-    if (a.empty()) throw std::runtime_error("pop from empty array");
-    auto last = a.back();
-    a.pop_back();
-    return last;
+    auto& array = detail::arrayOf(v);
+    if (!array.length) cv_pop_error();
+    --array.length;
+    return Elements(array)[size_t(array.length)];
 }
 void cv_remove(CvValue v, int64_t i) {
-    auto& o = object(v);
-    bounds(o, i);
-    o.values.erase(o.values.begin() + i);
+    cv_remove_at(&detail::arrayOf(v), i);
 }
 void cv_clear(CvValue v) {
-    object(v).values.clear();
+    detail::arrayOf(v).length = 0;
 }
 CvValue cv_concat(CvContext* c, CvValue a, CvValue b) {
-    return stringValue(c, object(a).text + object(b).text);
+    return stringValue(c, textOf(a) + textOf(b));
 }
 CvValue cv_equal(CvValue a, CvValue b) {
     if (a.tag != b.tag) return cv_bool(0);
@@ -523,9 +709,9 @@ CvValue cv_equal(CvValue a, CvValue b) {
     case CV_FLOAT32:
         return cv_bool(a.f32 == b.f32);
     case CV_STRING:
-        return cv_bool(object(a).text == object(b).text);
+        return cv_bool(textOf(a) == textOf(b));
     case CV_BYTES:
-        return cv_bool(object(a).bytes == object(b).bytes);
+        return cv_bool(detail::bytesOf(a) == detail::bytesOf(b));
     case CV_ARRAY:
     case CV_OBJECT:
     case CV_HANDLE:
@@ -533,26 +719,6 @@ CvValue cv_equal(CvValue a, CvValue b) {
     default:
         return cv_bool(a.i == b.i);
     }
-}
-CvValue cv_div(CvValue a, CvValue b) {
-    return detail::divide(a, b);
-}
-CvValue cv_mod(CvValue a, CvValue b) {
-    return detail::remainder(a, b);
-}
-CvValue cv_shl(CvValue a, CvValue b) {
-    return detail::shiftLeft(a, b);
-}
-CvValue cv_shr(CvValue a, CvValue b) {
-    return detail::shiftRight(a, b);
-}
-CvValue cv_fdiv(CvValue a, CvValue b) {
-    if (!b.f) throw std::runtime_error("division by zero");
-    return cv_float(a.f / b.f);
-}
-CvValue cv_fdiv32(CvValue a, CvValue b) {
-    if (!b.f32) throw std::runtime_error("division by zero");
-    return cv_float32(a.f32 / b.f32);
 }
 const Binding& rook::detail::binding(CvContext* c, const char* name) {
     if (c->stopping)
@@ -580,8 +746,49 @@ CvValue rook::detail::invoke(CvContext* c, const Binding& source, const char* na
     if (v.tag != result) throw std::runtime_error("bad native return type: "s + name);
     return v;
 }
-CvValue cv_external(CvContext* c, const char* name, CvTag result, const CvValue* args, int count) {
-    return detail::invoke(c, detail::binding(c, name), name, result, args, count);
+CvValue cv_external(CvContext* c, int index, const char* name, CvTag result, const CvValue* args,
+                    int count) {
+    if (size_t(index) >= c->externals.size()) c->externals.resize(size_t(index) + 1);
+    auto& target = c->externals[size_t(index)];
+    if (!target) target = &detail::binding(c, name);
+    if (!c->plugins) {
+        struct Restore {
+            CvContext* ctx;
+            bool previous;
+            ~Restore() { ctx->inNative = previous; }
+        } restore{c, std::exchange(c->inNative, true)};
+        const auto v = target->callback(c, args, count, target->data);
+        if (v.tag == result) [[likely]]
+            return v;
+        throw std::runtime_error("bad native return type: "s + name);
+    }
+    return detail::invoke(c, *target, name, result, args, count);
+}
+void CvContext::collectAbove(const char* from) {
+    struct Restore {
+        CvContext* ctx;
+        const char* previous;
+        ~Restore() { ctx->scanFrom = previous; }
+    } restore{this, scanFrom};
+    scanFrom = from;
+    collect();
+}
+namespace {
+CASTLE_UNCHECKED void collectBelow(CvContext* c) {
+    c->collectAbove(static_cast<const char*>(__builtin_frame_address(0)));
+}
+} // namespace
+void cv_wipe(void) {
+    volatile uintptr_t words[64];
+    for (auto& word : words) word = 0;
+}
+CASTLE_UNCHECKED void cv_collect(CvContext* c) {
+    // This frame holds the registers of the callers.
+    __builtin_unwind_init();
+    collectBelow(c);
+#if defined(__GNUC__) || defined(__clang__)
+    __asm__ volatile("");
+#endif
 }
 CvValue cv_builtin(CvContext* c, int op, const CvValue* a) {
     switch (op) {
@@ -604,7 +811,7 @@ CvValue cv_builtin(CvContext* c, int op, const CvValue* a) {
     case CV_ToFloat32:
         return cv_float32(cv_narrow(a[0].f));
     case CV_Assert:
-        if (!a[0].i) throw std::runtime_error("assertion failed: " + object(a[1]).text);
+        if (!a[0].i) throw std::runtime_error("assertion failed: " + textOf(a[1]));
         break;
     case CV_Sqrt:
         return cv_float(std::sqrt(a[0].f));
@@ -636,11 +843,16 @@ CvValue cv_builtin(CvContext* c, int op, const CvValue* a) {
         c->rng = c->rng * 6364136223846793005ULL + 1442695040888963407ULL;
         return cv_float(double(c->rng >> 11) * 0x1p-53);
     case CV_Substring: {
-        auto& text = object(a[0]).text;
+        auto& text = textOf(a[0]);
         if (a[1].i < 0 || a[2].i < 0 || a[1].i > INT64_MAX - a[2].i)
             throw std::runtime_error("substring out of bounds");
+        if (detail::textCell(a[0]).length == int64_t(text.size())) {
+            if (a[1].i + a[2].i > int64_t(text.size()))
+                throw std::runtime_error("substring out of bounds");
+            return stringValue(c, text.substr(size_t(a[1].i), size_t(a[2].i)));
+        }
         size_t start = detail::utf8Offset(text, a[1].i);
-        size_t end = detail::utf8Offset(text, a[1].i + a[2].i);
+        size_t end = detail::utf8Offset(text, a[2].i, start);
         return stringValue(c, text.substr(start, end - start));
     }
     case CV_StdTaskAwait:
@@ -657,8 +869,8 @@ CvValue cv_builtin(CvContext* c, int op, const CvValue* a) {
         }
         break;
     case CV_StdTaskCancel:
-        if (!c->stack.empty()) {
-            if (auto* task = detail::taskReceiver(c, c->stack.back(), ".cancel")) {
+        if (c->depth()) {
+            if (auto* task = detail::taskReceiver(c, c->depth() - 1, CV_CANCELS)) {
                 detail::releaseTask(c, task);
                 if (c->options.profile) ++c->metrics.cancelled;
             }
@@ -671,20 +883,33 @@ CvValue cv_builtin(CvContext* c, int op, const CvValue* a) {
         }
         break;
     case CV_Collect:
-        c->collect();
+        cv_collect(c);
         break;
     case CV_HeapSize:
         return cv_int(c->heap.size());
     default:
         const bool stream = op >= CV_StdTcpConnect && op <= CV_StdWsSend;
         if (stream || (op >= CV_StdProcessStart && op <= CV_StdHttpClose)) {
+            // Handles that nothing refers to keep their connection until a collection.
+            switch (op) {
+            case CV_StdProcessStart:
+            case CV_StdHttpStart:
+            case CV_StdHttpListen:
+            case CV_StdTcpConnect:
+            case CV_StdTcpListen:
+            case CV_StdWsConnect:
+                c->heap.charge(Heap::resource);
+                break;
+            default:
+                break;
+            }
             auto reply = stream ? detail::streamBuiltin(c, CvBuiltin(op), a)
                          : op >= CV_StdHttpStart ? detail::httpBuiltin(c, CvBuiltin(op), a)
                                                : detail::processBuiltin(c, CvBuiltin(op), a);
             // A transport failure is a handled Result. Capture the calling task
             // before returning it, without printing URLs, argv or other payloads.
             if (c->options.profile && reply.tag == CV_ARRAY &&
-                object(detail::item(reply, 0)).text == "error") {
+                textOf(detail::field(reply, 0)) == "error") {
                 const char* name = op >= CV_StdWsConnect   ? "WebSocket"
                                    : stream                 ? "TCP"
                                    : op >= CV_StdHttpStart ? "HTTP"
@@ -712,20 +937,23 @@ CvValue cv_builtin(CvContext* c, int op, const CvValue* a) {
     }
     return cv_void();
 }
-int cv_start(int argc, char** argv, const CvModule* m, CvCode main, CvSetup setup) {
+int cv_start(int argc, char** argv, const CvModule* m, const CvText* strings, int count,
+             CvMain main, CvSetup setup) {
     CvContext ctx;
-    ctx.module = *m;
     try {
         std::error_code ec;
         auto path = host::executablePath(ec);
         ctx.options.assets = defaultAssets(ec ? fs::path(argv[0]) : path);
         parseOptions(ctx.options, {argv + 1, argv + argc});
+        ctx.load(*m, strings, size_t(count));
         setup(&ctx);
         detail::startPlugins(ctx);
-        auto result = main(&ctx, nullptr);
+        ctx.enterThread();
+        const auto result = main(&ctx, ctx.calls.get());
+        ctx.top = ctx.calls.get() - 1;
         detail::stopThreads(ctx);
         ctx.finish();
-        return result.tag == CV_INT ? int(result.i) : 0;
+        return int(result);
     } catch (const std::exception& ex) {
         std::cerr << "runtime error: " << ex.what() << ctx.trace() << "\n";
         return 1;
@@ -734,8 +962,4 @@ int cv_start(int argc, char** argv, const CvModule* m, CvCode main, CvSetup setu
 void cv_bind(CvContext* c, const char* name, CvNative callback, void* data) {
     if (!callback) throw std::runtime_error("null native binding");
     c->bindings[name] = {callback, data};
-}
-CvValue* cv_args(CvContext* c, int count) {
-    c->scratch.resize(count);
-    return c->scratch.data();
 }
