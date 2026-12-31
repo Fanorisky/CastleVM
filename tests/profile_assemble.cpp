@@ -8,7 +8,7 @@ int main(int argc, char** argv) {
 
     rook::Program program;
     program.entry = 0;
-    program.files = {"gcprofile.rook"};
+    program.files = {"gcprofile.rk"};
     rook::Function function;
     function.name = "main";
     function.result = "Void";

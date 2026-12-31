@@ -80,7 +80,7 @@ size_t firstClassFreeInstruction(const std::string& bytes) {
 Program sample() {
     Program p;
     p.entry = 0;
-    p.files = {"example.rook"};
+    p.files = {"example.rk"};
     p.functions.push_back({"main", "Int", 0, {{"Int", "first"}, {"Int", "second"}}, {}, {}});
     p.functions[0].code = {{Op::Int, {}, 0, -1, -1, 20, {}},
                            {Op::Int, {}, 1, -1, -1, 22, {}},
@@ -168,7 +168,7 @@ void rbcVersions() {
 
     Program dispatch;
     dispatch.entry = 0;
-    dispatch.files = {"dispatch.rook"};
+    dispatch.files = {"dispatch.rk"};
     Function main{"main", "Int", 0,
                    {{"Int", "payload"}, {"Box", "box"}, {"Int", "answer"}}, {}, {}};
     main.code = {{Op::Int, {}, 0, -1, -1, 42, {}},
@@ -216,7 +216,7 @@ void rbcVersions() {
 
     Program extend;
     extend.entry = 0;
-    extend.files = {"extend.rook"};
+    extend.files = {"extend.rk"};
     Function makeChild{"main", "Int", 0,
                        {{"Int", "baseValue"}, {"Base", "base"}, {"Int", "ownValue"},
                         {"Child", "child"}, {"Int", "result"}},
@@ -268,7 +268,7 @@ void singlePrecision() {
     reject([&] { load(legacy); }, "invalid or truncated");
     Program narrow;
     narrow.entry = 0;
-    narrow.files = {"float32.rook"};
+    narrow.files = {"float32.rk"};
     Function narrowMain{"main", "Int", 0,
                         {{"Float", "wide"}, {"Float32", "narrow"}, {"Float", "widened"},
                          {"Int", "result"}},
@@ -441,7 +441,7 @@ void recordCopy() {
                 VM(p).run() == 42,
             "copy lost identity or ticks");
     opts.limit = 6;
-    reject([&] { VM(p, opts).run(); }, "at duplicate (example.rook:1:1)");
+    reject([&] { VM(p, opts).run(); }, "at duplicate (example.rk:1:1)");
     opts.limit = 13;
     opts.profile = true;
     VM checked(p, opts);
@@ -494,10 +494,10 @@ void pairs() {
                  {Op::Load, {0, 3, 1}, 6, 5, 1, 0, {}},
                  {Op::Load, {0, 4, 9}, 7, 5, 0, 0, {}},
                  {Op::Return, {}, 6, -1, -1, 0, {}}};
-    reject([&] { VM(p).run(); }, "out of bounds for length 1\n  at main (example.rook:4:9)");
+    reject([&] { VM(p).run(); }, "out of bounds for length 1\n  at main (example.rk:4:9)");
     main.code[3] = {Op::Load, {0, 3, 1}, 6, 5, 0, 0, {}};
     main.code[4] = {Op::Move, {0, 4, 9}, 7, 6, -1, 0, {}};
-    reject([&] { VM(p).run(); }, "at main (example.rook:3:1)");
+    reject([&] { VM(p).run(); }, "at main (example.rk:3:1)");
 }
 // A native callback that fails inside its own frame keeps the location it recorded.
 void nativeFrame() {
@@ -518,7 +518,7 @@ void nativeFrame() {
         cv_tick(c, c->top + 1, 2);
         throw std::runtime_error("native failure");
     });
-    reject([&] { vm.run(); }, "at helper (example.rook:7:5)\n  at main (example.rook:3:1)");
+    reject([&] { vm.run(); }, "at helper (example.rk:7:5)\n  at main (example.rk:3:1)");
 }
 // Compilers qualify names with a module. People only see the source name.
 void names() {
@@ -536,7 +536,7 @@ void names() {
     vm.bind("host", [](CvContext*, const CvValue*, int, void*) -> CvValue {
         throw std::runtime_error("native failure");
     });
-    reject([&] { vm.run(); }, "at start (example.rook:3:1)");
+    reject([&] { vm.run(); }, "at start (example.rk:3:1)");
     std::ostringstream listing;
     disassemble(p, listing);
     require(listing.str().find("f0 start(") != std::string::npos, "disassembly names");
@@ -568,7 +568,7 @@ void nestedReload() {
     vm.watch([&]() -> std::optional<Program> { return p; });
     require(vm.run() == 42 && (vm.compiled() || vm.context().ticks == 7), "caller did not resume after nested reload");
     opts.limit = 6;
-    reject([&] { VM(p, opts).run(); }, "instruction limit exceeded\n  at main (example.rook:1:1)");
+    reject([&] { VM(p, opts).run(); }, "instruction limit exceeded\n  at main (example.rk:1:1)");
 
     auto endless = sample();
     endless.functions[0].code = {{Op::Builtin, {0, 4, 5}, -1, -1, -1, CV_Present, {}},
@@ -577,7 +577,7 @@ void nestedReload() {
     opts.turns = 100000;
     opts.interpret = true;
     reject([&] { VM(endless, opts).run(); },
-           "instruction limit exceeded\n  at main (example.rook:5:5)");
+           "instruction limit exceeded\n  at main (example.rk:5:5)");
 }
 struct FrameMock : Mock {
     void finish() override {}
@@ -735,7 +735,7 @@ void rejectedReload() {
         p.functions[0].code[6] = {Op::Call, {}, 0, -1, -1, 2, {0}};
         p.functions[2].params = 1;
     });
-    rejected("source file list changed", [](Program& p) { p.files.push_back("enemy.rook"); });
+    rejected("source file list changed", [](Program& p) { p.files.push_back("enemy.rk"); });
 }
 void frames() {
     Registers file;
@@ -1137,7 +1137,7 @@ void stdlib() {
     require(load(current).inputVersion == bytecodeVersion, "new builtin encoding");
     Program byteProgram;
     byteProgram.entry = 0;
-    byteProgram.files = {"bytes.rook"};
+    byteProgram.files = {"bytes.rk"};
     byteProgram.functions.push_back({"main", "Int", 0,
                                      {{"[Int]", "source"}, {"Bytes", "result"}, {"Int", "code"}},
                                      {{Op::Array, {}, 0, -1, -1, 0, {}},
@@ -1157,7 +1157,7 @@ void stdlib() {
 
     Program asyncBuiltin;
     asyncBuiltin.entry = 0;
-    asyncBuiltin.files = {"process.rook"};
+    asyncBuiltin.files = {"process.rk"};
     asyncBuiltin.functions.push_back({"main", "Int", 0,
                                       {{"String", "executable"}, {"[String]", "args"},
                                        {"[String]", "result"}, {"Int", "code"}},
@@ -1299,6 +1299,7 @@ void networking() {
     }
     require(sent && received && ctx.metrics.httpCompleted == 2, "HTTP did not complete");
     call(CV_StdHttpClose, {listener});
+    // Older programs keep the original file name in the trace.
     const char* files[] = {"score.rook"};
     const CvFunction fns[] = {{"$frame5$task$submit.resume", 1, 1, CV_RESUMES}};
     const CvClass cls{"$frame5$task$submit", nullptr, nullptr, nullptr, 0, 1};

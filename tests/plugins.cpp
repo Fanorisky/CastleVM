@@ -25,7 +25,7 @@ template <class F> void reject(F f, const std::string& message) {
 }
 Program program() {
     Program p;
-    p.files = {"plugins.rook"};
+    p.files = {"plugins.rk"};
     p.entry = 0;
     p.externals.push_back({"$plugin.probe.answer", "Int", 1, {{"Int", "x"}}, {}, {}});
     p.functions.push_back({"main",

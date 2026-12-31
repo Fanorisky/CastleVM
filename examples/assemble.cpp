@@ -12,7 +12,7 @@ int main(int argc, char** argv) {
     using namespace rook;
     Program program;
     program.entry = 0;
-    program.files = {"hello.rook"};
+    program.files = {"hello.rk"};
     program.strings = {"Hello from CastleVM!"};
     program.functions.push_back({"main", "Void", 0, {{"String", "message"}}, {}, {}});
     auto& code = program.functions.front().code;
