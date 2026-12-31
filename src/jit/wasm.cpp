@@ -25,7 +25,8 @@ EM_JS(int, castleJitInstall, (const uint8_t* code, int size, const int32_t* targ
     try {
         const module = new WebAssembly.Module(HEAPU8.slice(code, code + size));
         const instance = new WebAssembly.Instance(module, {rook});
-        const free = globalThis.__castleJitSlots ||= [];
+        // A worker can load several runtimes. A slot belongs to just one table.
+        const free = wasmTable.__castleJitSlots ||= [];
         const at = free.pop() ?? wasmTable.grow(1);
         wasmTable.set(at, instance.exports.enter);
         return at;
@@ -45,7 +46,7 @@ EM_JS(void, castleJitWatch, (int* target), {
 });
 EM_JS(void, castleJitRemove, (int at), {
     wasmTable.set(at, null);
-    globalThis.__castleJitSlots.push(at);
+    wasmTable.__castleJitSlots.push(at);
 });
 // clang-format on
 
