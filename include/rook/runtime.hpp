@@ -31,6 +31,7 @@ struct RuntimeMetrics {
     uint64_t resumes = 0, awaits = 0, cancelled = 0, queuePeak = 0;
     uint64_t httpCompleted = 0, httpErrors = 0;
     uint64_t workers = 0, messages = 0;
+    double gcMarkMs = 0, gcCleanupMs = 0;
     double gcMs = 0, resumeMs = 0, awaitMs = 0, httpMs = 0;
 };
 struct Options {
@@ -108,6 +109,7 @@ struct BindingHash {
 };
 struct Platform {
     virtual ~Platform() = default;
+    virtual void attach(CvContext*) {}
     virtual CvValue call(CvBuiltin op, const CvValue* args) = 0;
     // An initialized platform can provide named extensions to bytecode.
     // Explicit bindings registered by the host always take precedence.

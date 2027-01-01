@@ -140,6 +140,7 @@ bool Heap::valid(Block* b, size_t i) const {
 }
 // Make the next row of dead cells available.
 bool Heap::open(Block* b) {
+    if (b->live == b->count) return false;
     if (!b->opened) {
         b->opened = true;
         b->next = 0;
@@ -185,7 +186,7 @@ void Heap::refill(int size) {
     auto& at = cursor[size];
     for (; at < blocks.size(); ++at)
         if (auto* b = blocks[at]; (!b->opened || b->next < b->count) && open(b)) return;
-    blocks.reserve(blocks.size() + 1);
+    if (blocks.size() == blocks.capacity()) blocks.reserve(2 * blocks.size() + 1);
     blocks.push_back(newBlock(size, uint32_t(cv_cell_size(size))));
     open(blocks.back());
 }
@@ -231,9 +232,12 @@ void Heap::discard(void* data) {
     if (!b->big && cell->head.mark == epoch) return;
     if (b->big) {
         std::erase(large, b);
+        // finish() already excluded a surviving buffer from both counters.
+        if (cell->head.mark != epoch) {
+            --used;
+            --buffers;
+        }
         release(b);
-        --used;
-        --buffers;
         return;
     }
     --buffers;
@@ -248,6 +252,7 @@ void Heap::discard(void* data) {
     --used;
 }
 void Heap::begin() {
+    before = size();
     for (int size = 0; size < CV_SIZE_CLASSES; ++size) {
         // The rest of a row is dead as before.
         if (cells[size] != ends[size]) {
@@ -257,7 +262,7 @@ void Heap::begin() {
                 b->next = uint32_t((reinterpret_cast<char*>(cell) - b->data()) / b->cell);
         }
         for (auto* b : sizes[size])
-            if (b->owner) release(b, b->opened ? b->next : 0, b->count);
+            if (b->owner && b->live != b->count) release(b, b->opened ? b->next : 0, b->count);
     }
     std::fill_n(cells, CV_SIZE_CLASSES, nullptr);
     std::fill_n(ends, CV_SIZE_CLASSES, nullptr);
@@ -287,6 +292,7 @@ void Heap::finish() {
         for (auto* b : blocks)
             b->opened = false;
     previous = epoch;
+    reclaimed += before - live;
     used = live;
     buffers = 0;
     bytes = rows = outside = 0;

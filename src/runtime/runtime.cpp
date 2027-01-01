@@ -318,22 +318,26 @@ void CvContext::load(const CvModule& next, const CvText* strings, size_t count) 
 }
 void CvContext::collect(const CvValue* arguments, size_t count) {
     detail::checkStopped(*this);
-    const bool measure = options.profile;
-    const auto started = measure ? std::chrono::steady_clock::now()
-                                 : std::chrono::steady_clock::time_point{};
-    const size_t before = measure ? heap.size() : 0;
+    using Clock = std::chrono::steady_clock;
+    const auto started = Clock::now();
+    const size_t before = heap.size();
     auto& work = markWork;
     work.clear();
     heap.begin();
     auto mark = [&](void* cell) {
         auto* o = static_cast<HeapObject*>(cell);
-        if (o && heap.mark(o)) work.push_back(o);
+        if (!o || !heap.mark(o)) return;
+        // Text, bytes and scalar records have no outgoing references. A large array
+        // of positions used to fill the work list just to pop them all again.
+        if (o->head.kind == CV_OBJECT_CELL) {
+            if (layouts[o->head.cls].empty()) return;
+        } else if (o->head.kind == CV_TEXT_CELL || o->head.kind == CV_BYTES_CELL)
+            return;
+        work.push_back(o);
     };
     // Any word on the machine stack can hide a reference, also into the middle of a cell.
     auto guess = [&](uintptr_t word) {
-        auto* o = heap.find(word);
-        if (!o || !heap.mark(o)) return;
-        work.push_back(o);
+        mark(heap.find(word));
     };
     for (auto& frame : stack)
         for (int i : references[frame.fn])
@@ -376,6 +380,7 @@ void CvContext::collect(const CvValue* arguments, size_t count) {
             break;
         }
     }
+    const auto marked = Clock::now();
     // Sweep each weak registry once, while all marks are still readable.
     if (processes) detail::releaseProcesses(this, nullptr);
     if (network) detail::releaseHttp(this, nullptr);
@@ -386,15 +391,20 @@ void CvContext::collect(const CvValue* arguments, size_t count) {
     if (!suspended.empty()) std::erase_if(suspended, expired);
     if (!awaiting.empty()) std::erase_if(awaiting, expired);
     heap.finish();
-    if (work.capacity() > 4096) std::vector<HeapObject*>().swap(work);
-    if (measure) {
-        const double pauseMs =
-            std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started)
-                .count();
-        const size_t after = heap.size();
-        ++metrics.collections;
-        metrics.gcMs += pauseMs;
-        metrics.reclaimed += before - after;
+    const size_t after = heap.size();
+    // Keep scratch space for the next pass, but give it back when a scene unloads.
+    constexpr size_t maxPointers = 8 * 1024 * 1024 / sizeof(HeapObject*);
+    if (work.capacity() > maxPointers || (work.capacity() > 4096 && after < work.capacity() / 4))
+        std::vector<HeapObject*>().swap(work);
+    using Millis = std::chrono::duration<double, std::milli>;
+    const auto finished = Clock::now();
+    const double pauseMs = Millis(finished - started).count();
+    ++metrics.collections;
+    metrics.gcMs += pauseMs;
+    metrics.gcMarkMs += Millis(marked - started).count();
+    metrics.gcCleanupMs += Millis(finished - marked).count();
+    metrics.reclaimed += before - after;
+    if (options.profile) {
         std::cerr << "Castle GC event: heap_before=" << before << " heap_after=" << after
                   << " reclaimed=" << before - after << " pause_ms=" << pauseMs << '\n';
     }
@@ -940,6 +950,7 @@ CvValue cv_builtin(CvContext* c, int op, const CvValue* a) {
             auto factory = c->options.platformFactory;
             c->platform = factory ? factory(c->options) : makePlatform(c->options);
             if (!c->platform) throw std::runtime_error("platform factory returned null");
+            c->platform->attach(c);
         }
         return c->platform->call(CvBuiltin(op), a);
     }

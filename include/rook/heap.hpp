@@ -103,6 +103,8 @@ class Heap {
     }
 
     size_t size() const;
+    // Includes allocations in compiled code that take a cell without calling the runtime.
+    uint64_t allocations() const { return reclaimed + size(); }
     bool empty() const { return !size(); }
     bool full() const {
         return rows >= threshold || bytes >= std::max(minimum, liveBytes) ||
@@ -141,6 +143,8 @@ class Heap {
     size_t bytes = 0;             // Allocated since the last collection.
     size_t rows = 0;              // The part of them in rows of cells.
     size_t outside = 0;           // The part of them outside the cells.
+    uint64_t reclaimed = 0;
+    size_t before = 0;
     size_t used = 0, buffers = 0; // Cells handed out, and how many of them are buffers.
 
     static Block* block(const HeapObject* cell) {

@@ -348,6 +348,11 @@ void hostBindings() {
     require(run() && !status && error[0], "missing host bindings");
 }
 struct Mock : Platform {
+    CvContext* owner = nullptr;
+    void attach(CvContext* context) override {
+        require(!owner && context->platform.get() == this, "wrong platform context");
+        owner = context;
+    }
     int count = 0;
     int resolutions = 0;
     CvNative resolve(std::string_view name) override {
@@ -386,7 +391,8 @@ void platform() {
     p.functions[0].code[1] = {Op::External, {}, 0, -1, -1, 0, {}};
     p.functions[0].code.insert(p.functions[0].code.begin() + 1, p.functions[0].code[1]);
     VM linked(p, opts);
-    require(linked.run() == 1 && static_cast<Mock&>(*linked.context().platform).resolutions == 1,
+    require(linked.run() == 1 && static_cast<Mock&>(*linked.context().platform).owner == &linked.context() &&
+                static_cast<Mock&>(*linked.context().platform).resolutions == 1,
             "cached platform binding");
     VM overridden(p, opts);
     overridden.bind("readFrame", [](CvContext*, const CvValue*, int, void*) { return cv_int(17); });
@@ -917,7 +923,48 @@ void heap() {
         require(text.heap.size() <= 5, "large text did not trigger a collection");
     }
 }
+void gcFrames() {
+    CvContext ctx;
+    const uint8_t field = CV_INT;
+    const CvClass record{"Point", nullptr, nullptr, &field, 1, 1};
+    ctx.load({nullptr, nullptr, &record, nullptr, 0, 1}, nullptr, 0);
+    Host roots(ctx, 2);
+    auto points = cv_array(&ctx, 0, nullptr);
+    roots.regs[0].obj = points.obj;
+    // Include the fast path used by native code, plus buffers that grow past one block.
+    for (int i = 0; i < 12000; ++i) {
+        auto* p = cv_object(&ctx, sizeof(CvObject), 0);
+        p->fields[0].i = i;
+        cv_push(points, cv_reference(CV_OBJECT, p));
+    }
+    ctx.collect();
+    require(ctx.heap.allocations() == 12001 && ctx.heap.size() == 12001, "fast allocation count");
+    require(ctx.markWork.capacity() < 4096, "scalar records filled the mark stack");
+    auto arrays = cv_array(&ctx, 0, nullptr);
+    roots.regs[1].obj = arrays.obj;
+    for (int i = 0; i < 9000; ++i) cv_push(arrays, cv_array(&ctx, 0, nullptr));
+    ctx.collect();
+    auto* storage = ctx.markWork.data();
+    require(ctx.markWork.capacity() >= 9000, "wide graph did not fill the mark stack");
+    ctx.collect();
+    require(ctx.markWork.data() == storage, "reallocated work list for an unchanged scene");
+    for (int i = 0; i < 12000; ++i) {
+        auto n = cv_int(i);
+        cv_new(&ctx, 0, 1, &n);
+        require(cv_get(cv_get(points, i), 0).i == i, "overwrote a live cell");
+    }
+    require(ctx.heap.allocations() == 33002, "retained object count affected allocations");
+    roots.regs[0].obj = roots.regs[1].obj = nullptr;
+    ctx.collect();
+    require(ctx.heap.empty() && ctx.markWork.capacity() <= 4096, "retained scene scratch space");
+    auto& m = ctx.metrics;
+    require(m.collections >= 4 && m.reclaimed == 33002 && ctx.heap.allocations() == 33002,
+            "unprofiled GC counts");
+    require(m.gcMs >= 0 && std::abs(m.gcMarkMs + m.gcCleanupMs - m.gcMs) < 1e-6,
+            "unprofiled GC phases");
+}
 void gcProfile() {
+    gcFrames();
     CvContext profile;
     profile.options.profile = true;
     std::ostringstream report;
