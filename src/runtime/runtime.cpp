@@ -294,6 +294,7 @@ void rook::Registers::grow(size_t count) {
 }
 CvContext::CvContext() : CvHot{} {}
 void CvContext::load(const CvModule& next, const CvText* strings, size_t count) {
+    heap.forgetLayouts();
     module = next;
     layouts.assign(size_t(module.classCount), {});
     for (int i = 0; i < module.classCount; ++i)
@@ -361,9 +362,19 @@ void CvContext::collect(const CvValue* arguments, size_t count) {
             auto* array = reinterpret_cast<CvArray*>(o);
             if (!array->data) break;
             heap.mark(reinterpret_cast<HeapObject*>(static_cast<CvHeader*>(array->data) - 1));
-            if (managed(o->head.elem))
-                for (CvLength i = 0; i < array->length; ++i)
-                    mark(static_cast<CvSlot*>(array->data)[i].obj);
+            if (!managed(o->head.elem)) break;
+            auto* items = static_cast<CvSlot*>(array->data);
+            const size_t n = size_t(array->length);
+            for (size_t i = 0; i < n;) {
+                if (o->head.elem == CV_OBJECT && n - i >= 8 &&
+                    uintptr_t(items[i].obj) % Heap::blockSize == Heap::header) {
+                    if (auto count = heap.markRun(items + i, n - i)) {
+                        i += count;
+                        continue;
+                    }
+                }
+                mark(items[i++].obj);
+            }
             break;
         }
         case CV_HANDLE_CELL:

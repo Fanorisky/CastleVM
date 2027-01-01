@@ -1,4 +1,4 @@
-#include "rook/heap.hpp"
+#include "rook/runtime.hpp"
 #include <algorithm>
 #include <cstdlib>
 #include <cstring>
@@ -130,6 +130,7 @@ void Heap::destroy(HeapObject* cell) {
 // Whether a cell holds an object. What a dead cell still contains means nothing.
 bool Heap::valid(Block* b, size_t i) const {
     const auto& cell = b->at(i)->head;
+    if (b->whole == epoch || b->whole == previous) return true;
     if (cell.mark == epoch || cell.mark == previous) return cell.kind != CV_FREE;
     if (b->big) return cell.kind != CV_FREE;
     if (!b->opened || i >= b->next) return false;
@@ -158,7 +159,7 @@ bool Heap::open(Block* b) {
     b->next = uint32_t(last);
     if (first == last) return false;
     if (b->owner) {
-        release(b, first, last);
+        if (!b->swept) release(b, first, last);
         if (last - first == b->count) b->owner = false;
     }
     cells[b->size] = &b->at(first)->head;
@@ -251,6 +252,65 @@ void Heap::discard(void* data) {
     returned[b->size] = &cell->head;
     --used;
 }
+void Heap::forgetLayouts() {
+    for (auto& blocks : sizes)
+        for (auto* b : blocks)
+            b->scalar = false;
+}
+
+// Each slice resumes where the last one stopped. A block is at most 64 KiB.
+// An allocation can open a block first, in which case it handles its own sweep.
+double Heap::step(std::chrono::microseconds budget) {
+    if (sweepSize == CV_SIZE_CLASSES || budget.count() <= 0) return 0;
+    using Clock = std::chrono::steady_clock;
+    const auto start = Clock::now();
+    while (sweepSize < CV_SIZE_CLASSES) {
+        const auto& blocks = sizes[sweepSize];
+        if (sweepBlock == blocks.size()) {
+            ++sweepSize;
+            sweepBlock = 0;
+            continue;
+        }
+        auto* b = blocks[sweepBlock++];
+        if (!b->opened && b->owner && b->live != b->count) {
+            release(b, 0, b->count);
+            b->swept = true;
+        }
+        // A constructor can extend its base in place. Only certify layouts
+        // with no room for extra fields, and never cache mutable array entries.
+        if (!b->scalar && b->live == b->count) {
+            b->scalar = true;
+            for (size_t i = 0; i < b->count; ++i) {
+                const auto& h = b->at(i)->head;
+                if (h.kind != CV_OBJECT_CELL || !context->layouts[h.cls].empty() ||
+                    context->module.classes[h.cls].reserve != context->module.classes[h.cls].count) {
+                    b->scalar = false;
+                    break;
+                }
+            }
+        }
+        if (Clock::now() - start >= budget) break;
+    }
+    return std::chrono::duration<double, std::milli>(Clock::now() - start).count();
+}
+
+size_t Heap::markRun(const CvSlot* items, size_t left) {
+    auto* first = static_cast<HeapObject*>(items->obj);
+    if (!first || uintptr_t(first) % blockSize != header) return 0;
+    auto* b = block(first);
+    if (!b->scalar || left < b->count) return 0;
+    // The array may have changed since step(). Check every pointer now. If
+    // even one is missing, the ordinary marker decides which cells survived.
+    for (size_t i = 1; i < b->count; ++i)
+        if (items[i].obj != b->at(i)) return 0;
+    const auto added = b->count - b->live;
+    live += added;
+    liveBytes += size_t(added) * b->cell;
+    b->live = b->count;
+    b->whole = epoch;
+    return b->count;
+}
+
 void Heap::begin() {
     before = size();
     for (int size = 0; size < CV_SIZE_CLASSES; ++size) {
@@ -262,7 +322,8 @@ void Heap::begin() {
                 b->next = uint32_t((reinterpret_cast<char*>(cell) - b->data()) / b->cell);
         }
         for (auto* b : sizes[size])
-            if (b->owner && b->live != b->count) release(b, b->opened ? b->next : 0, b->count);
+            if (b->owner && !b->swept && b->live != b->count)
+                release(b, b->opened ? b->next : 0, b->count);
     }
     std::fill_n(cells, CV_SIZE_CLASSES, nullptr);
     std::fill_n(ends, CV_SIZE_CLASSES, nullptr);
@@ -270,9 +331,14 @@ void Heap::begin() {
     // Marks of dead cells must not become current again.
     if (epoch == UINT8_MAX)
         for (auto& blocks : sizes)
-            for (auto* b : blocks)
-                for (size_t i = 0; i < b->count; ++i)
-                    if (!valid(b, i)) b->at(i)->head = {};
+            for (auto* b : blocks) {
+                for (size_t i = 0; i < b->count; ++i) {
+                    // Implicitly marked cells may have individual stamps from ages ago.
+                    if (b->whole == epoch) b->at(i)->head.mark = epoch;
+                    else if (!valid(b, i)) b->at(i)->head = {};
+                }
+                b->whole = 0;
+            }
     for (auto& blocks : sizes)
         for (auto* b : blocks)
             b->live = 0;
@@ -289,8 +355,12 @@ void Heap::finish() {
     });
     std::fill_n(cursor, CV_SIZE_CLASSES, 0);
     for (auto& blocks : sizes)
-        for (auto* b : blocks)
-            b->opened = false;
+        for (auto* b : blocks) {
+            b->opened = b->swept = false;
+            if (b->live != b->count) b->scalar = false;
+            if (b->whole != epoch) b->whole = 0;
+        }
+    sweepSize = sweepBlock = 0;
     previous = epoch;
     reclaimed += before - live;
     used = live;

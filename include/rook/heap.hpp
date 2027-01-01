@@ -1,5 +1,6 @@
 #pragma once
 #include "rook/compiled.h"
+#include <chrono>
 #include <cstddef>
 #include <functional>
 #include <memory>
@@ -48,6 +49,9 @@ class Heap {
         bool opened;       // Since the last collection.
         uint32_t next = 0; // Then the cells before it are live or handed out.
         uint32_t live = 0; // Marked cells.
+        bool swept = false;  // Dead text and byte storage released for this epoch.
+        bool scalar = false; // Full block of records that cannot acquire references.
+        uint8_t whole = 0;   // Epoch in which the whole block was marked together.
         char* data() { return reinterpret_cast<char*>(this) + header; }
         HeapObject* at(size_t i) { return reinterpret_cast<HeapObject*>(data() + i * cell); }
     };
@@ -78,8 +82,9 @@ class Heap {
     void begin();
     bool mark(HeapObject* cell) {
         if (cell->head.mark == epoch || (cell->head.flags & constant)) return false;
-        cell->head.mark = epoch;
         auto* b = block(cell);
+        if (b->whole == epoch) return false;
+        cell->head.mark = epoch;
         ++b->live;
         if (cell->head.kind != CV_BUFFER_CELL) ++live;
         liveBytes += cell->head.kind == CV_TEXT_CELL
@@ -91,7 +96,15 @@ class Heap {
                                                          : b->cell;
         return true;
     }
-    bool marked(const HeapObject* cell) const { return cell->head.mark == epoch; }
+    bool marked(const HeapObject* cell) const {
+        return cell->head.mark == epoch ||
+               (!(cell->head.flags & constant) && block(cell)->whole == epoch);
+    }
+    // Returns the number of consecutive array elements proved live together.
+    size_t markRun(const CvSlot* items, size_t left);
+    // Optional work between collections. Nothing here needs roots or changes reachability.
+    double step(std::chrono::microseconds budget);
+    void forgetLayouts();
     void finish();
     // The cell that an arbitrary word points into, or null.
     HeapObject* find(uintptr_t word) const;
@@ -145,6 +158,7 @@ class Heap {
     size_t outside = 0;           // The part of them outside the cells.
     uint64_t reclaimed = 0;
     size_t before = 0;
+    size_t sweepSize = CV_SIZE_CLASSES, sweepBlock = 0;
     size_t used = 0, buffers = 0; // Cells handed out, and how many of them are buffers.
 
     static Block* block(const HeapObject* cell) {

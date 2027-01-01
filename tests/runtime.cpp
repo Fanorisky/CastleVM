@@ -963,8 +963,69 @@ void gcFrames() {
     require(m.gcMs >= 0 && std::abs(m.gcMarkMs + m.gcCleanupMs - m.gcMs) < 1e-6,
             "unprofiled GC phases");
 }
+void gcSlices() {
+    CvContext ctx;
+    const uint8_t field = CV_INT;
+    const CvClass record{"Point", nullptr, nullptr, &field, 1, 1};
+    ctx.load({nullptr, nullptr, &record, nullptr, 0, 1}, nullptr, 0);
+    Host roots(ctx, 3);
+    auto points = cv_array(&ctx, 0, nullptr);
+    roots.regs[0].obj = points.obj;
+    for (int i = 0; i < 10000; ++i) {
+        auto n = cv_int(i);
+        cv_push(points, cv_new(&ctx, 0, 1, &n));
+    }
+    auto* first = static_cast<HeapObject*>(cv_get(points, 0).obj);
+    auto* block = reinterpret_cast<Heap::Block*>(uintptr_t(first) & ~(Heap::blockSize - 1));
+    roots.regs[1].obj = first;
+    ctx.collect();
+    require(!block->scalar && ctx.heap.step(std::chrono::microseconds(0)) == 0, "disabled sweep");
+    ctx.heap.step(std::chrono::seconds(1));
+    require(block->scalar, "missed a dense block");
+    // Reach the same objects twice and cross two mark counter resets.
+    roots.regs[2].obj = points.obj;
+    auto second = cv_get(points, 1);
+    auto* implicit = static_cast<HeapObject*>(second.obj);
+    for (int i = 0; i < 512; ++i) {
+        ctx.collect();
+        require(block->whole && ctx.heap.marked(first) && ctx.heap.size() == 10001,
+                "whole block counted twice");
+        require(ctx.heap.marked(implicit) && ctx.heap.find(uintptr_t(implicit) + 12) == implicit,
+                "interior pointer into dense block");
+    }
+    ctx.heap.step(std::chrono::seconds(1));
+    cv_set(points, 1, cv_get(points, 2));
+    ctx.collect();
+    require(!block->whole && !block->scalar && ctx.heap.size() == 10000 &&
+                !ctx.heap.marked(implicit) && !ctx.heap.find(uintptr_t(second.obj)),
+            "kept a missing array element");
+    ctx.heap.step(std::chrono::seconds(1));
+    auto n = cv_int(-1);
+    cv_set(points, 1, cv_new(&ctx, 0, 1, &n));
+    ctx.collect();
+    require(ctx.heap.size() == 10001 && cv_get(cv_get(points, 1), 0).i == -1, "refilled gap");
+    cv_clear(points);
+    ctx.collect();
+    require(ctx.heap.size() == 2 && ctx.heap.marked(first), "lost an independent root");
+
+    // The next allocation can race ahead of the next slice on the same thread.
+    auto keep = cv_string(&ctx, "still here after sweeping a block full of text");
+    roots.regs[1].obj = keep.obj;
+    for (int round = 0; round < 12; ++round) {
+        for (int i = 0; i < 3000; ++i) cv_string(&ctx, "garbage that owns external storage");
+        ctx.collect();
+        ctx.heap.step(std::chrono::microseconds(1));
+        for (int i = 0; i < 500; ++i) cv_string(&ctx, "more garbage with external storage");
+        ctx.heap.step(std::chrono::seconds(1));
+        require(std::string(cv_chars(keep)) == "still here after sweeping a block full of text",
+                "swept live text");
+    }
+    ctx.collect();
+    require(ctx.heap.size() == 2 && ctx.heap.allocations() == 52003, "sweep changed object count");
+}
 void gcProfile() {
     gcFrames();
+    gcSlices();
     CvContext profile;
     profile.options.profile = true;
     std::ostringstream report;

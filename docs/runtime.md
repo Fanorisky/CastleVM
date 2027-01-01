@@ -55,6 +55,12 @@ A VM permits 4,096 active frames, or the number in `Options::maxFrames`, and 4,1
 
 ## Memory and ownership
 
+For an interactive host, `ctx.heap.step(std::chrono::microseconds(250))` sweeps unused text and byte storage between frames. The call resumes at the next block and returns the elapsed milliseconds. A zero budget disables the step. The budget is checked between 64 KiB blocks. Allocation can still reclaim space on demand.
+
+A step also identifies full blocks whose objects cannot hold references. The next collection can mark one such block at once if the array still points to every cell in order. Removing or replacing an entry takes the normal path. Layout changes discard this information. Root tracing, mutable graphs and resource finalization still run synchronously.
+
+The counters in `ctx.metrics` include collections, reclaimed objects and milliseconds in marking and cleanup, even when the JIT is active. `ctx.heap.allocations()` includes objects allocated inline by compiled code. It excludes backing buffers.
+
 Each VM owns its stack, heap, registered callbacks, and optional platform. Registers, object fields, and array elements hold untagged 8-byte slots. The declared types say which slots are references. Arrays of `Float32` and `Bool` use 4 bytes and 1 byte per element.
 
 The mark-and-sweep collector never moves an object. It follows the registers of interpreted frames precisely and the machine stack of compiled code conservatively, so a number that looks like an address can keep an object alive. An explicit `collect()` ignores values that the program no longer needs. Cycles with no remaining roots are reclaimed.
