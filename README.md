@@ -79,9 +79,11 @@ The last command prints `Hello from CastleVM!`. The [example](examples/assemble.
 | `castlevm program.rbc` | Execute the entry function |
 | `castlevm program.rbc --debug` | Stop before the first source line |
 | `castlevm program.rbc --debug --json` | Let an editor [drive the debugger](docs/runtime.md#debugger-protocol) |
-| `castlevm program.rbc --profile` | Print function counts, inclusive timings, and GC event details to stderr |
+| `castlevm program.rbc --profile` | Run in the interpreter and print function counts, inclusive timings and GC events to stderr |
 | `castlevm program.rbc --limit 1000000` | Stop after a million VM instructions |
 | `castlevm program.rbc --interpret` | Run without the JIT compiler |
+
+To measure pauses with the JIT running, read the [GC counters](docs/runtime.md#measuring-collection-pauses) from your C++ host. An interactive host can also [sweep between frames](docs/runtime.md#sweeping-between-frames).
 
 The loader accepts RBC 1 through 9. The writer emits RBC 9. A successful run returns the integer result of `main`, or zero for a `Void` entry point. Use trusted programs and bindings. A verified program can still consume memory and call native code.
 

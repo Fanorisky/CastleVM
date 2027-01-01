@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- C++ hosts can read allocation counts, collection counts and time spent marking and cleaning up with the JIT running. Platform providers receive the context through `Platform::attach`.
+- Reuse the collector's work list across collections. Mark records that hold no references without adding them to the list.
+- Hosts can call [`Heap::step`](docs/runtime.md#sweeping-between-frames) between frames to release unused string and byte storage and identify blocks of scalar records for faster marking.
 - Running another WebAssembly runtime in the same worker no longer reuses slots from the previous runtime's table.
 
 ## 0.5.0
@@ -17,7 +20,7 @@
 
 - Compile functions to machine code on x86-64 (Linux and Windows) and ARM64 (Linux and Android). The [Rook benchmarks](https://github.com/Fanorisky/RookLang/blob/main/benchmarks/RESULTS.md) list its speed. Debugging, profiling, instruction limits and other processors use the interpreter, and `--interpret` selects it.
 - Compile programs to WebAssembly when they start in a browser. `Options::turns` limits their loops and calls, and `Options::pausing` names extensions that pause the page.
-- Store registers, fields and array elements as untagged 8-byte slots, and allocate objects from blocks of equally sized cells. A pause only marks live objects, and memory without live objects is reused at once.
+- Store registers, fields and array elements as untagged 8-byte slots, and allocate objects from blocks of equally sized cells. Blocks without live objects can be reused at once.
 - Read numeric arrays in C++ callbacks with `rook::elements<T>()`. `HeapObject` no longer has the members `values`, `text` and `bytes`.
 - Remove `cv_add`, `cv_sub`, `cv_mul`, `cv_div`, `cv_mod`, `cv_and`, `cv_or`, `cv_xor`, the shift functions, and the calls that only generated C used from `castle.h`. Generated C now includes `compiled.h`. The plugin ABI and `embed.h` stay the same.
 - Always print `nan` for a NaN, whatever its sign.

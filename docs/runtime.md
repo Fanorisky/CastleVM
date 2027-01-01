@@ -51,21 +51,17 @@ A C host reads `CV_FLOAT` from `CvValue.f` and `CV_FLOAT32` from `CvValue.f32`. 
 
 The [verifier](../src/vm/verify.cpp) checks function signatures, class layouts, method tables, register types, branch targets, and definite initialization across reachable control flow. The decoder limits individual tables and accounts for up to 128 MiB of decoded data. These checks do not bound all runtime allocations or the cost of native code. Only run programs and host bindings you trust.
 
-A VM permits 4,096 active frames, or the number in `Options::maxFrames`, and 4,194,304 live register slots across the stack. `--limit N` counts VM instructions. It cannot interrupt a long-running host callback. `--profile` reports inclusive time, which includes nested calls and frame waits. It also prints one `Castle GC event` line per collection with heap size before and after, reclaimed object count, and pause duration, followed by the final live heap size. These lines are emitted only in profile mode; a report parser can compute collection totals, high-water heap size, and pause percentiles from the event stream. The reported `pause_ms` ends before its stderr event line is serialized, while function-inclusive profile timings include that logging I/O. Use bounded profile runs and calculate pause percentiles from event lines separately.
+A VM permits 4,096 active frames, or the number in `Options::maxFrames`, and 4,194,304 live register slots across the stack. `--limit N` counts VM instructions. It cannot interrupt a long-running host callback.
 
 ## Memory and ownership
 
-For an interactive host, `ctx.heap.step(std::chrono::microseconds(250))` sweeps unused text and byte storage between frames. The call resumes at the next block and returns the elapsed milliseconds. A zero budget disables the step. The budget is checked between 64 KiB blocks. Allocation can still reclaim space on demand.
-
-A step also identifies full blocks whose objects cannot hold references. The next collection can mark one such block at once if the array still points to every cell in order. Removing or replacing an entry takes the normal path. Layout changes discard this information. Root tracing, mutable graphs and resource finalization still run synchronously.
-
-The counters in `ctx.metrics` include collections, reclaimed objects and milliseconds in marking and cleanup, even when the JIT is active. `ctx.heap.allocations()` includes objects allocated inline by compiled code. It excludes backing buffers.
-
 Each VM owns its stack, heap, registered callbacks, and optional platform. Registers, object fields, and array elements hold untagged 8-byte slots. The declared types say which slots are references. Arrays of `Float32` and `Bool` use 4 bytes and 1 byte per element.
 
-The mark-and-sweep collector never moves an object. It follows the registers of interpreted frames precisely and the machine stack of compiled code conservatively, so a number that looks like an address can keep an object alive. An explicit `collect()` ignores values that the program no longer needs. Cycles with no remaining roots are reclaimed.
+The mark-and-sweep collector never moves an object. It follows the registers of interpreted frames precisely and scans the machine stack of compiled code conservatively. A number that looks like an address can keep an object alive. Cycles with no remaining roots are reclaimed.
 
-Objects come from 64 KiB blocks of equally sized cells. A collection starts when the memory allocated since the previous one exceeds the size of the live data, or 1.5 MiB of small cells if little is alive. The program pauses for marking only. An allocation takes the next cell of a row of free ones, and looks for another row when it ends. A block without live objects is a single row. Large arrays have a block of their own.
+An allocation can trigger a collection in the middle of a frame. The calling thread pauses while the collector traces reachable objects, releases resources owned by unreachable tasks and frees dead large blocks. Calling `collect()` explicitly also runs this work synchronously. Each worker has its own heap.
+
+Small objects come from 64 KiB blocks of equally sized cells. The allocator reuses rows of free cells and skips full blocks. The initial threshold for small cells is 1.5 MiB. Later thresholds depend on how much data survived the last collection. The heap also tracks total allocation and storage outside the cells, including string and byte data. Large arrays have separate backing blocks.
 
 `Bytes` is a managed mutable sequence of 8-bit values. The C ABI exposes its data and size through `cv_bytes_data` and `cv_bytes_size`. The data pointer is read-only and remains valid while the Bytes object is alive.
 
@@ -76,6 +72,31 @@ Generated native code can reserve an untraced buffer for numeric records in the 
 A closure holds its captured bindings in an object. Mutable captures use shared heap cells. A suspended coroutine keeps the registers needed to resume.
 
 A frame-boundary reload needs matching files, declarations, class layouts and signatures. Any change to these requires a restart. If the changed code belongs to an active function or a suspended coroutine, the VM keeps the new program and retries at later frames, at most every 250 ms. A newer program replaces the waiting one, and a failed compile discards it. A function that never returns, such as the main loop, cannot be replaced while it runs.
+
+### Measuring collection pauses
+
+For a normal JIT run, read these counters on the context's thread. A C++ host can get a read-only `CvContext` through [`vm.context()`](../include/rook/vm.hpp). Sample the counters at two frame boundaries and subtract the earlier values. If two collections ran in that interval, the difference in `gcMs` includes both pauses.
+
+| Counter | What it measures |
+| --- | --- |
+| `ctx.heap.allocations()` | Managed objects allocated since startup, including reused cells and allocations made inline by compiled code. Excludes backing buffers. |
+| `ctx.heap.size()` | Current object count, including objects that have become unreachable since the last collection |
+| `ctx.metrics.collections`, `ctx.metrics.reclaimed` | Total collections and objects reclaimed in this context |
+| `ctx.metrics.gcMarkMs` | Total milliseconds preparing the heap and tracing reachable objects |
+| `ctx.metrics.gcCleanupMs` | Total milliseconds releasing unreachable resources and finishing collections |
+| `ctx.metrics.gcMs` | Sum of the two phases in milliseconds |
+
+For individual events, `castlevm program.rbc --profile` uses the interpreter and writes one `Castle GC event` line per collection to stderr. The fields `heap_before`, `heap_after` and `reclaimed` count objects. Use the `pause_ms` values for pause percentiles. The timer stops before writing each line. Inclusive function timings also include logging, nested calls and frame waits.
+
+On completion, `Castle GC end` gives the final heap count and `Castle memory` reports totals for allocations, collections, reclaimed objects and pause time. The `ctx.metrics.allocations` field is specific to profiling. Use `ctx.heap.allocations()` across execution modes.
+
+### Sweeping between frames
+
+An interactive [platform provider](#platform-providers) can use spare time before a frame deadline to release storage owned by dead strings and byte sequences. With a mutable `CvContext& ctx` on its owning thread, call `ctx.heap.step(std::chrono::microseconds(250))` for a 250 µs budget. A zero budget skips the work. The return value is elapsed **milliseconds**. Record it separately from `gcMs`.
+
+The step resumes at the next 64 KiB block. It checks the budget between blocks, so freeing a block's external storage can take it past the deadline. Skipping a step leaves the work for a later step, an allocation or the next collection. Root tracing and resource cleanup still pause the calling thread.
+
+The step also identifies full blocks of records that cannot hold references. At the next collection, the marker checks that an array still points to every cell in order before marking the block as a unit. A missing or reordered entry falls back to individual marking. Reloading the module clears the cached layout information.
 
 ## Debugger protocol
 
@@ -157,7 +178,7 @@ For a trusted desktop shared library, provide an absolute library path, a null e
 
 ## Platform providers
 
-A host can set `rook::Options::platformFactory` to a function that returns a new `std::unique_ptr<rook::Platform>`. The first platform call creates the instance. Successful completion invokes `finish()`. The VM releases its platform when the context is destroyed.
+A host can set `rook::Options::platformFactory` to a function that returns a new `std::unique_ptr<rook::Platform>`. The first platform call creates the instance and invokes `Platform::attach(CvContext*)` before dispatching the call. A provider can keep this borrowed pointer for [frame measurements](#measuring-collection-pauses) and [sweeping](#sweeping-between-frames). Successful completion invokes `finish()`. The VM releases its platform when the context is destroyed.
 
 After initialization, `Platform::resolve(name)` can provide a `CvNative` for an external declaration. Return `nullptr` for unknown names. The VM caches successful lookups per context. Explicit host bindings take precedence. The callback receives a null user pointer and can access its platform through `ctx->platform`. Validate counts and tags on every call. Native builds link the corresponding `rook_` symbols directly.
 
@@ -196,10 +217,8 @@ it opens, so finishing or cancelling a later task keeps the connection.
 With `--profile`, the task report gives inclusive resume count and time,
 wall time spent awaiting children, cancellations, and the peak number of
 suspended frames. HTTP counts completed client requests and server replies
-separately and sums their wall times in milliseconds. The memory report
-counts managed allocations including reused slots, GC cycles, reclaimed
-objects, and total collection time. The existing per-function report includes
-the async source function in generated resume names.
+separately and sums their wall times in milliseconds. The per-function
+report includes the async source function in generated resume names.
 
 When a process start, process poll, HTTP, TCP or WebSocket operation returns an error,
 `--profile` prints the operation and call stack before delivering the
