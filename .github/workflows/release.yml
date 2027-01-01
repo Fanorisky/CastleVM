@@ -37,6 +37,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           if draft=$(gh release view "$TAG" --json isDraft --jq .isDraft 2>/dev/null); then
+            # Publishing the draft also pushes its tag.
+            if [[ "$GITHUB_REF_TYPE" = tag && "$draft" = false ]]; then
+              echo "$TAG is already published"
+              exit 0
+            fi
             test "$draft" = true
             gh release upload "$TAG" --clobber dist/castlevm-*
           else

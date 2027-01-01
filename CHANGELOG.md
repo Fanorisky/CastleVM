@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.6.0
+
 - C++ hosts can read allocation counts, collection counts and time spent marking and cleaning up with the JIT running. Platform providers receive the context through `Platform::attach`.
 - Reuse the collector's work list across collections. Mark records that hold no references without adding them to the list.
 - Hosts can call [`Heap::step`](docs/runtime.md#sweeping-between-frames) between frames to release unused string and byte storage and identify blocks of scalar records for faster marking.

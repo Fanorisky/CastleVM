@@ -103,7 +103,7 @@ build/host/castle_host build/hello.rbc
 In your own CMake project, enable C++ and link the exported target:
 
 ```cmake
-find_package(CastleVM 0.5 CONFIG REQUIRED)
+find_package(CastleVM 0.6 CONFIG REQUIRED)
 target_link_libraries(my_host PRIVATE CastleVM::castle)
 ```
 
